@@ -45,7 +45,21 @@ async fn summary_reflects_latest_stats_tick() {
     let token = app.pair_and_login().await;
 
     // Seed the latest-stats cache the way the collector would.
-    let stats = AllStats {
+    let disk = |mount: &str, total: u64, used: u64| DiskStats {
+        mount_point: mount.to_string(),
+        total_bytes: total,
+        used_bytes: used,
+        available_bytes: total - used,
+        read_bytes_per_sec: 0,
+        write_bytes_per_sec: 0,
+        timestamp: 1_700_000_000,
+        inode_used_percent: None,
+        read_iops: None,
+        write_iops: None,
+        io_util_percent: None,
+    };
+    const GB: u64 = 1_000_000_000;
+    let stats = |disks: Vec<DiskStats>| AllStats {
         cpu: Arc::new(CpuStats {
             usage_percent: 42.5,
             per_core: vec![CoreStats {
@@ -80,39 +94,17 @@ async fn summary_reflects_latest_stats_tick() {
             swap_in_pages_per_sec: None,
             swap_out_pages_per_sec: None,
         }),
-        disks: Arc::new(vec![
-            DiskStats {
-                mount_point: "/".to_string(),
-                total_bytes: 100,
-                used_bytes: 50,
-                available_bytes: 50,
-                read_bytes_per_sec: 0,
-                write_bytes_per_sec: 0,
-                timestamp: 1_700_000_000,
-                inode_used_percent: None,
-                read_iops: None,
-                write_iops: None,
-                io_util_percent: None,
-            },
-            DiskStats {
-                mount_point: "/data".to_string(),
-                total_bytes: 100,
-                used_bytes: 90,
-                available_bytes: 10,
-                read_bytes_per_sec: 0,
-                write_bytes_per_sec: 0,
-                timestamp: 1_700_000_000,
-                inode_used_percent: None,
-                read_iops: None,
-                write_iops: None,
-                io_util_percent: None,
-            },
-        ]),
+        disks: Arc::new(disks),
         network: Arc::new(vec![]),
         pressure: None,
         components: None,
     };
-    *app.state.stats_latest.write().await = Some(stats);
+    *app.state.stats_latest.write().await = Some(stats(vec![
+        disk("/", 100 * GB, 50 * GB),
+        disk("/data", 100 * GB, 90 * GB),
+        // Fuller than either, but too small to be the disk that matters.
+        disk("/boot/efi", 250_000_000, 230_000_000),
+    ]));
 
     let (status, body) = app.request("GET", "/summary", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -121,7 +113,15 @@ async fn summary_reflects_latest_stats_tick() {
     assert_eq!(body["memory_used_bytes"], 4_000_000_000u64);
     assert_eq!(body["memory_total_bytes"], 8_000_000_000u64);
     assert_eq!(body["stats_timestamp"], 1_700_000_000);
-    // The fullest mount wins the disk slot.
+    // The fullest real volume wins the disk slot.
     assert_eq!(body["disk_max_mount"], "/data");
     assert_eq!(body["disk_max_used_percent"], 90.0);
+
+    // With nothing that large, the fullest mount still gets the card.
+    *app.state.stats_latest.write().await = Some(stats(vec![
+        disk("/", 800_000_000, 400_000_000),
+        disk("/boot", 200_000_000, 180_000_000),
+    ]));
+    let (_, body) = app.request("GET", "/summary", Some(&token), None).await;
+    assert_eq!(body["disk_max_mount"], "/boot");
 }

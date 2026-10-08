@@ -79,6 +79,10 @@ pub async fn get_smart(
     }))
 }
 
+/// Smallest volume the summary's disk card considers when anything that
+/// large exists.
+const DISK_CARD_MIN_BYTES: u64 = 1 << 30;
+
 /// One-call host overview for multi-server clients. Reads the latest
 /// collector tick from the in-memory cache (no DB round trip for gauges)
 /// plus a single COUNT over `alert_state` joined to its rules.
@@ -95,19 +99,23 @@ pub async fn get_summary(
     let stats = state.stats_latest.read().await.clone();
     let (stats_timestamp, cpu_usage_percent, memory_used, memory_total, disk_max) = match &stats {
         Some(s) => {
-            // Fullest mount wins the card slot; removable/pseudo mounts are
-            // already filtered by the collector.
-            let disk_max = s
-                .disks
-                .iter()
-                .filter(|d| d.total_bytes > 0)
-                .map(|d| {
-                    (
-                        d.used_bytes as f64 / d.total_bytes as f64 * 100.0,
-                        d.mount_point.clone(),
-                    )
-                })
-                .max_by(|a, b| a.0.total_cmp(&b.0));
+            // Fullest mount wins the card slot, among volumes big enough to
+            // hold data: a 250 MB /boot/efi at 91% or a snap image at 100%
+            // would otherwise take it from the disk that matters. A host with
+            // nothing that large still gets its fullest mount.
+            let fullest = |min_bytes: u64| {
+                s.disks
+                    .iter()
+                    .filter(|d| d.total_bytes > 0 && d.total_bytes >= min_bytes)
+                    .map(|d| {
+                        (
+                            d.used_bytes as f64 / d.total_bytes as f64 * 100.0,
+                            d.mount_point.clone(),
+                        )
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+            };
+            let disk_max = fullest(DISK_CARD_MIN_BYTES).or_else(|| fullest(0));
             (
                 Some(s.cpu.timestamp),
                 Some(s.cpu.usage_percent),
