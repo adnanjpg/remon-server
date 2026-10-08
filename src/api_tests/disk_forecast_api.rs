@@ -127,6 +127,38 @@ async fn mounts_are_forecast_independently() {
     assert_eq!(mount(&body, "/boot")["bytes_per_day"], 0);
 }
 
+/// Container mounts the collector now drops can still sit in the stored
+/// window; the forecast must skip them too, while a dedicated
+/// `/var/lib/docker` volume is a real disk and stays.
+#[tokio::test]
+async fn container_mounts_are_left_out() {
+    let app = TestApp::spawn().await;
+    let token = app.pair_and_login().await;
+
+    seed_ramp(&app, "/", 424_000_000_000, 1_000_000_000, 1_000_000_000_000).await;
+    seed_ramp(&app, "/var/lib/docker", 1_000_000_000, 0, 50_000_000_000).await;
+    seed_ramp(
+        &app,
+        "/var/lib/docker/overlay2/abc/merged",
+        424_000_000_000,
+        1_000_000_000,
+        1_000_000_000_000,
+    )
+    .await;
+
+    let (status, body) = app
+        .request("GET", "/metrics/disk/forecast", Some(&token), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["mounts"].as_array().expect("mounts").len(),
+        2,
+        "got: {body}"
+    );
+    mount(&body, "/");
+    mount(&body, "/var/lib/docker");
+}
+
 /// A volume grown mid-window must be forecast against the size it has now, not
 /// the one it had a fortnight ago — otherwise resizing a disk reports it as
 /// about to fill.

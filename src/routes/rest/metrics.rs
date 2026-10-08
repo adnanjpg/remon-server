@@ -17,6 +17,7 @@ use crate::routes::dtos::metrics::{
 };
 use crate::routes::extractors::{Claims, ValidatedQuery};
 use crate::services::forecast;
+use crate::services::system as system_svc;
 use crate::state::AppState;
 use crate::storage::repositories::{
     ChartMetadata, MetricsRepository, ResolutionRepository, read_cpu_chart, read_disk_chart,
@@ -359,9 +360,12 @@ pub async fn disk_forecast(
     // also the tier retained long enough for the widest window on offer.
     let resolution = pick_resolution(window_secs).to_string();
 
-    let rows = MetricsRepository::new(state.db.clone())
+    // The collector already drops container mounts, but rows written before a
+    // prefix joined that list stay in the window until retention ages them out.
+    let mut rows = MetricsRepository::new(state.db.clone())
         .read_disk_capacity_series(&resolution, start, end)
         .await?;
+    rows.retain(|(_, mount, _, _)| !system_svc::is_hidden_mount(mount));
 
     // Rows arrive grouped and ordered by (mount_point, timestamp), so one pass
     // splits them without sorting again.

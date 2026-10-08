@@ -310,9 +310,16 @@ fn is_loopback(name: &str) -> bool {
         .starts_with("loopback pseudo-interface")
 }
 
-const HIDDEN_MOUNT_PREFIXES: &[&str] = &["/var/lib/docker/", "/var/lib/containers/"];
+/// Container runtimes' own mounts (overlay rootfs, netns, shm) live under
+/// their data roots. The roots themselves stay visible: a dedicated
+/// `/var/lib/docker` partition is a real volume that can fill.
+const HIDDEN_MOUNT_PREFIXES: &[&str] = &[
+    "/var/lib/docker/",
+    "/var/lib/containers/",
+    "/var/snap/docker/common/var-lib-docker/",
+];
 
-fn is_hidden_mount(mount: &str) -> bool {
+pub fn is_hidden_mount(mount: &str) -> bool {
     HIDDEN_MOUNT_PREFIXES.iter().any(|p| mount.starts_with(p))
 }
 
