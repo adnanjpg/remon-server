@@ -1,9 +1,10 @@
-use sysinfo::System;
+use sysinfo::{System, Users};
 
 use crate::models::process::{ProcessInfo, ProcessList, ProcessState};
 
-/// Get list of all processes
-pub fn get_processes(sys: &System) -> ProcessList {
+/// Get list of all processes. `users` resolves each owner's uid (a SID on
+/// Windows) to a name; an owner it doesn't know is reported by id instead.
+pub fn get_processes(sys: &System, users: &Users) -> ProcessList {
     let timestamp = chrono::Utc::now().timestamp();
     let total_memory = sys.total_memory();
 
@@ -35,7 +36,11 @@ pub fn get_processes(sys: &System) -> ProcessList {
                     .collect(),
                 exe: process.exe().map(|p| p.to_string_lossy().to_string()),
                 cwd: process.cwd().map(|p| p.to_string_lossy().to_string()),
-                user: process.user_id().map(|u| u.to_string()),
+                user: process.user_id().map(|uid| {
+                    users
+                        .get_user_by_id(uid)
+                        .map_or_else(|| uid.to_string(), |u| u.name().to_string())
+                }),
                 cpu_percent: process.cpu_usage() as f64,
                 memory_bytes,
                 memory_percent,

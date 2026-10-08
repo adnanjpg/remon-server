@@ -7,7 +7,7 @@ use log::debug;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, ProcessesToUpdate, System};
+use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, ProcessesToUpdate, System, Users};
 
 use crate::error::{AppError, AppResult};
 use crate::models::process::{ProcessList, ProcessState};
@@ -175,7 +175,7 @@ async fn refresh_process_snapshot() -> ProcessList {
     sys.refresh_processes(ProcessesToUpdate::All, true);
     tokio::time::sleep(MINIMUM_CPU_UPDATE_INTERVAL).await;
     sys.refresh_processes(ProcessesToUpdate::All, true);
-    process::get_processes(&sys)
+    process::get_processes(&sys, &Users::new_with_refreshed_list())
 }
 
 /// DELETE /processes/{pid}?signal=N — kill a process by PID.

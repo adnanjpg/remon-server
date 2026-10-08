@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use log::{debug, warn};
-use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, ProcessesToUpdate, System};
+use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, ProcessesToUpdate, System, Users};
 
 use crate::models::process::{ProcessHistory, ProcessSample};
 use crate::services::process;
@@ -25,6 +25,10 @@ const HISTORY_WINDOW_SECS: i64 = 900;
 /// write a minute keeps the row volume near the other metrics tables no
 /// matter how fast the sampling tick runs.
 pub(crate) const SERIES_WRITE_INTERVAL_SECS: i64 = 60;
+
+/// How often the uid → name table is re-read. Accounts change rarely, and a
+/// user added in between shows by uid until the next read.
+const USERS_REFRESH_INTERVAL_SECS: i64 = 60;
 
 /// Pick the groups worth persisting: top-K by cpu plus top-K by memory,
 /// deduplicated. Two rankings because the interesting culprits differ — a
@@ -46,6 +50,8 @@ fn select_top_groups(mut groups: Vec<ProcessGroupRow>, k: usize) -> Vec<ProcessG
 
 pub async fn run(state: Arc<AppState>) {
     let mut sys = System::new_all();
+    let mut users = Users::new_with_refreshed_list();
+    let mut last_users_refresh = chrono::Utc::now().timestamp();
 
     // sysinfo computes per-process `cpu_usage()` as the delta between two
     // refreshes. `System::new_all()` already did one refresh internally,
@@ -83,18 +89,22 @@ pub async fn run(state: Arc<AppState>) {
         // real regression — needs re-validation on Linux to be sure.
         let t_refresh = Instant::now();
         sys.refresh_processes(ProcessesToUpdate::All, true);
+        let now_ts = chrono::Utc::now().timestamp();
+        if now_ts - last_users_refresh >= USERS_REFRESH_INTERVAL_SECS {
+            users.refresh();
+            last_users_refresh = now_ts;
+        }
         let refresh_dur = t_refresh.elapsed();
 
         // ── Phase: compute ──────────────────────────────────────────────
         let t_compute = Instant::now();
-        let process_list = process::get_processes(&sys);
+        let process_list = process::get_processes(&sys, &users);
 
         // Rolling history: one sample per live pid per tick, pruned to the
         // window. A name change on a pid means pid reuse — reset its run so
         // the old process's samples don't pollute the new one's trend.
         // sysinfo's DiskUsage read/written fields are deltas since the last
         // refresh, so dividing by the tick interval yields bytes/sec.
-        let now_ts = chrono::Utc::now().timestamp();
         let interval_secs = (current_interval_ms as f64 / 1000.0).max(0.001);
         // Series write ticks also fold the same per-pid pass into name
         // groups, so persistence adds no extra process iteration.
