@@ -34,5 +34,5 @@ total_bytes=$((total_kb * 1024))
 # {name, value, unit?, labels?}. `labels` get used as part of the
 # storage primary key, so two probes can emit the same metric_name with
 # different labels and both persist.
-printf '{"message":"%s%%%% free on /","metrics":[{"name":"available_bytes","value":%s,"unit":"bytes","labels":{"mount":"/"}},{"name":"used_bytes","value":%s,"unit":"bytes","labels":{"mount":"/"}},{"name":"total_bytes","value":%s,"unit":"bytes","labels":{"mount":"/"}},{"name":"free_pct","value":%s,"unit":"percent","labels":{"mount":"/"}}]}\n' \
+printf '{"message":"%s%% free on /","metrics":[{"name":"available_bytes","value":%s,"unit":"bytes","labels":{"mount":"/"}},{"name":"used_bytes","value":%s,"unit":"bytes","labels":{"mount":"/"}},{"name":"total_bytes","value":%s,"unit":"bytes","labels":{"mount":"/"}},{"name":"free_pct","value":%s,"unit":"percent","labels":{"mount":"/"}}]}\n' \
   "$free_pct" "$avail_bytes" "$used_bytes" "$total_bytes" "$free_pct"
