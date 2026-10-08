@@ -145,6 +145,14 @@ async fn container_mounts_are_left_out() {
         1_000_000_000_000,
     )
     .await;
+    seed_ramp(
+        &app,
+        "/var/lib/containerd/tmpmounts/containerd-mount420",
+        424_000_000_000,
+        1_000_000_000,
+        1_000_000_000_000,
+    )
+    .await;
 
     let (status, body) = app
         .request("GET", "/metrics/disk/forecast", Some(&token), None)

@@ -315,6 +315,7 @@ fn is_loopback(name: &str) -> bool {
 /// `/var/lib/docker` partition is a real volume that can fill.
 const HIDDEN_MOUNT_PREFIXES: &[&str] = &[
     "/var/lib/docker/",
+    "/var/lib/containerd/",
     "/var/lib/containers/",
     "/var/snap/docker/common/var-lib-docker/",
 ];
