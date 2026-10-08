@@ -32,6 +32,23 @@ struct UnitFileRecord {
 
 // ===== Internal helpers =====
 
+/// Failures every systemctl call shares. An unreachable bus means systemd is
+/// not running here (a container, WSL without systemd), not that we lack
+/// privileges — and it is checked first because its usual wording, "Failed
+/// to connect to bus: No such file or directory", would otherwise read as a
+/// missing unit.
+fn classify_common(stderr: &str) -> Option<ServiceError> {
+    if stderr.contains("Failed to connect to bus")
+        || stderr.contains("System has not been booted with systemd")
+    {
+        return Some(ServiceError::NotSupported);
+    }
+    if stderr.contains("Access denied") || stderr.contains("Interactive authentication required") {
+        return Some(ServiceError::PermissionDenied);
+    }
+    None
+}
+
 async fn run_systemctl(args: &[&str]) -> Result<String, ServiceError> {
     let out = Command::new("systemctl")
         .args(args)
@@ -44,8 +61,8 @@ async fn run_systemctl(args: &[&str]) -> Result<String, ServiceError> {
     }
 
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.contains("Access denied") || stderr.contains("Failed to connect to bus") {
-        return Err(ServiceError::PermissionDenied);
+    if let Some(e) = classify_common(&stderr) {
+        return Err(e);
     }
     Err(ServiceError::BackendError(stderr.trim().to_string()))
 }
@@ -62,14 +79,14 @@ async fn run_systemctl_action(args: &[&str], unit: &str) -> Result<(), ServiceEr
     }
 
     let stderr = String::from_utf8_lossy(&out.stderr);
+    if let Some(e) = classify_common(&stderr) {
+        return Err(e);
+    }
     if stderr.contains("not found")
         || stderr.contains("No such file")
         || stderr.contains("could not be found")
     {
         return Err(ServiceError::NotFound(unit.to_string()));
-    }
-    if stderr.contains("Access denied") || stderr.contains("Failed to connect to bus") {
-        return Err(ServiceError::PermissionDenied);
     }
     Err(ServiceError::BackendError(stderr.trim().to_string()))
 }

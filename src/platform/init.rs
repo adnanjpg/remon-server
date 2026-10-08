@@ -11,11 +11,10 @@ pub enum InitSystem {
 pub fn detect() -> InitSystem {
     #[cfg(target_os = "linux")]
     {
-        // /run/systemd/private exists only when systemd is PID 1 and running.
-        // /sys/fs/cgroup/systemd is an older fallback (cgroup v1 hierarchies).
-        if std::path::Path::new("/run/systemd/private").exists()
-            || std::path::Path::new("/sys/fs/cgroup/systemd").exists()
-        {
+        // /run/systemd/system exists only when systemd booted the machine —
+        // the same test sd_booted(3) makes. A cgroup path is no evidence:
+        // containers mount /sys/fs/cgroup/systemd with no systemd inside.
+        if std::path::Path::new("/run/systemd/system").is_dir() {
             return InitSystem::Systemd;
         }
         // OpenRC leaves /run/openrc/ and ships /sbin/openrc.
