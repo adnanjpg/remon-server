@@ -288,33 +288,32 @@ pub async fn silence_alert(
     Ok(Json(stored.into()))
 }
 
-/// Lift any active silence on a rule. Idempotent — returns 204 even if
-/// the rule wasn't silenced.
+/// Lift any active silence on a rule. Idempotent, and answers with the rule
+/// as `POST` does, whether or not it was silenced.
 pub async fn unsilence_alert(
     claims: Claims,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
-) -> AppResult<StatusCode> {
+) -> AppResult<Json<AlertRuleDto>> {
     let repo = AlertRepository::new(state.db.clone());
     let updated = repo.set_silence(id, None).await?;
     if !updated {
         return Err(AppError::NotFound(format!("Alert rule {}", id)));
     }
-    let name = repo
+    let stored = repo
         .get(id)
         .await?
-        .map(|r| r.name)
-        .unwrap_or_else(|| format!("#{id}"));
+        .ok_or_else(|| AppError::Internal("unsilenced rule not readable".into()))?;
     crate::services::events::record_operator(
         &state,
         &claims.device_id,
         "alert_unsilenced",
-        format!("Alert '{}' silence lifted", name),
+        format!("Alert '{}' silence lifted", stored.name),
         Some("alert_rule"),
         Some(id.to_string()),
         None,
     );
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(stored.into()))
 }
 
 // ===== Active state =====

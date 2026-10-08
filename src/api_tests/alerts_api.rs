@@ -81,6 +81,55 @@ async fn delete_missing_rule_is_404() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
+/// Silencing and lifting it both answer with the rule, so a client handles
+/// the pair the same way.
+#[tokio::test]
+async fn silence_and_unsilence_return_the_rule() {
+    let app = TestApp::spawn().await;
+    let token = app.pair_and_login().await;
+    let (_, body) = app
+        .request(
+            "POST",
+            "/alerts",
+            Some(&token),
+            Some(serde_json::json!({
+                "name": "quiet",
+                "expression": "cpu.usage_percent > 80",
+                "severity": "warn",
+            })),
+        )
+        .await;
+    let id = body["id"].as_i64().expect("rule id");
+
+    let (st, body) = app
+        .request(
+            "POST",
+            &format!("/alerts/{id}/silence"),
+            Some(&token),
+            Some(serde_json::json!({"duration_secs": 600})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body["silenced_until"].is_i64(), "got: {body}");
+
+    let (st, body) = app
+        .request(
+            "DELETE",
+            &format!("/alerts/{id}/silence"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "unsilence failed: {body}");
+    assert_eq!(body["id"], id);
+    assert!(body["silenced_until"].is_null(), "got: {body}");
+
+    let (st, _) = app
+        .request("DELETE", "/alerts/999999/silence", Some(&token), None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn schema_endpoint_returns_catalogue() {
     let app = TestApp::spawn().await;

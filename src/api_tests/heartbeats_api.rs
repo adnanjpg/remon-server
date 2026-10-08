@@ -290,8 +290,9 @@ async fn operator_pause_beats_service() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(check_state(&app, &token, id).await, "paused");
 
-    // Operator resume: fresh window, not instant-down.
-    let (st, _) = app
+    // Operator resume: fresh window, not instant-down, answered with the
+    // check as pausing is.
+    let (st, body) = app
         .request(
             "DELETE",
             &format!("/heartbeats/{id}/pause"),
@@ -299,7 +300,9 @@ async fn operator_pause_beats_service() {
             None,
         )
         .await;
-    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(st, StatusCode::OK, "resume failed: {body}");
+    assert_eq!(body["state"], "up");
+    assert!(body["pause_origin"].is_null(), "got: {body}");
     assert_eq!(check_state(&app, &token, id).await, "up");
 }
 

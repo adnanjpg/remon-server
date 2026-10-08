@@ -297,20 +297,26 @@ pub async fn pause_heartbeat(
     Ok(Json(check_dto_from(stored, now)))
 }
 
-/// DELETE /heartbeats/{id}/pause — resume. Idempotent: 204 whether or not
-/// a pause was active. Resume re-anchors the deadline, so the check gets
-/// one full period+grace before it can go down.
+/// DELETE /heartbeats/{id}/pause — resume. Idempotent, and answers with the
+/// check as `POST` does, whether or not a pause was active. Resume
+/// re-anchors the deadline, so the check gets one full period+grace before
+/// it can go down.
 pub async fn resume_heartbeat(
     _claims: Claims,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
-) -> AppResult<StatusCode> {
+) -> AppResult<Json<HeartbeatCheckDto>> {
     let repo = HeartbeatRepository::new(state.db.clone());
     if repo.get(id).await?.is_none() {
         return Err(AppError::NotFound(format!("Heartbeat check {}", id)));
     }
-    let _ = repo.operator_resume(id, Utc::now().timestamp()).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let now = Utc::now().timestamp();
+    let _ = repo.operator_resume(id, now).await?;
+    let stored = repo
+        .get(id)
+        .await?
+        .ok_or_else(|| AppError::Internal("resumed check not readable".into()))?;
+    Ok(Json(check_dto_from(stored, now)))
 }
 
 /// POST /heartbeats/{id}/rotate-slug — mint a new capability URL. The old
