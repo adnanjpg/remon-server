@@ -22,6 +22,7 @@ use crate::routes::dtos::probes::{
     ReloadFailure, ReloadProbesResponse,
 };
 use crate::routes::extractors::Claims;
+use crate::routes::window;
 use crate::state::AppState;
 use crate::storage::repositories::ProbeRepository;
 
@@ -189,12 +190,8 @@ pub async fn get_probe_metric_history(
     validate_name(&probe_name)?;
     validate_metric_name(&metric_name)?;
 
-    let now = chrono::Utc::now().timestamp();
-    let end = q.end.unwrap_or(now);
-    let start = q.start.unwrap_or(end - DEFAULT_METRIC_SPAN_SECS);
-    if end < start {
-        return Err(AppError::BadRequest("end must be >= start".into()));
-    }
+    let (start, end) =
+        window::resolve(q.span.as_deref(), q.start, q.end, DEFAULT_METRIC_SPAN_SECS)?;
     let resolution = q.resolution.unwrap_or_else(|| "raw".to_string());
     if resolution != "raw" {
         // Rollup for probe metrics not in MVP. Surface the limitation

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::error::{AppError, AppResult};
 use crate::routes::dtos::logs::{LogEntry, LogsQuery, LogsResponse};
 use crate::routes::extractors::Claims;
+use crate::routes::window;
 use crate::state::AppState;
 use crate::storage::repositories::LogRepository;
 
@@ -47,12 +48,7 @@ pub async fn list_logs(
     State(state): State<Arc<AppState>>,
     Query(q): Query<LogsQuery>,
 ) -> AppResult<Json<LogsResponse>> {
-    let now = chrono::Utc::now().timestamp();
-    let end = q.end.unwrap_or(now);
-    let start = q.start.unwrap_or(end - DEFAULT_SPAN_SECS);
-    if end < start {
-        return Err(AppError::BadRequest("end must be >= start".to_string()));
-    }
+    let (start, end) = window::resolve(q.span.as_deref(), q.start, q.end, DEFAULT_SPAN_SECS)?;
 
     let max_level = match q.level.as_deref() {
         None => 5,

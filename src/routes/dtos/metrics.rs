@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 pub struct MetricsRangeQuery {
+    /// Relative window ending now: `30m`, `1h`, `24h`, `7d`, or raw seconds.
+    /// Mutually exclusive with `start`/`end`.
+    pub span: Option<String>,
     pub start: Option<i64>,
     pub end: Option<i64>,
     /// Optional override; otherwise auto-selected from the span.

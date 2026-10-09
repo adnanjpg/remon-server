@@ -16,6 +16,7 @@ use crate::routes::dtos::metrics::{
     PressurePoint,
 };
 use crate::routes::extractors::{Claims, ValidatedQuery};
+use crate::routes::window;
 use crate::services::forecast;
 use crate::services::system as system_svc;
 use crate::state::AppState;
@@ -73,13 +74,7 @@ fn single_tier(chart: &ChartMetadata) -> Option<String> {
 /// Resolve (start, end, resolution, limit) from the optional query params.
 /// Validates `resolution` against the known set.
 fn resolve_range(q: &MetricsRangeQuery) -> AppResult<(i64, i64, String, u32)> {
-    let now = chrono::Utc::now().timestamp();
-    let end = q.end.unwrap_or(now);
-    let start = q.start.unwrap_or(end - DEFAULT_SPAN_SECS);
-
-    if end < start {
-        return Err(AppError::BadRequest("end must be >= start".to_string()));
-    }
+    let (start, end) = window::resolve(q.span.as_deref(), q.start, q.end, DEFAULT_SPAN_SECS)?;
 
     let resolution = match q.resolution.as_deref() {
         Some(r) if KNOWN_RESOLUTIONS.contains(&r) => r.to_string(),
@@ -560,51 +555,13 @@ pub const BATCH_RESOURCES: &[&str] = &[
 /// `resources=...` strings that fan out the SQL pool.
 const MAX_BATCH_RESOURCES: usize = 8;
 
-/// Parse `1h`, `30m`, `24h`, `7d`, `60s`, or raw seconds.
-fn parse_span(s: &str) -> AppResult<i64> {
-    let s = s.trim();
-    let (num_part, mult) = match s.chars().last() {
-        Some('s') | Some('S') => (&s[..s.len() - 1], 1i64),
-        Some('m') | Some('M') => (&s[..s.len() - 1], 60),
-        Some('h') | Some('H') => (&s[..s.len() - 1], 3600),
-        Some('d') | Some('D') => (&s[..s.len() - 1], 86400),
-        Some(c) if c.is_ascii_digit() => (s, 1),
-        _ => return Err(AppError::BadRequest(format!("invalid span '{}'", s))),
-    };
-    let n: i64 = num_part
-        .parse()
-        .map_err(|_| AppError::BadRequest(format!("invalid span '{}'", s)))?;
-    if n <= 0 {
-        return Err(AppError::BadRequest("span must be > 0".into()));
-    }
-    n.checked_mul(mult)
-        .ok_or_else(|| AppError::BadRequest(format!("span too large: {}", s)))
-}
-
 /// GET /metrics/batch — fetch many resources in one round trip.
 pub async fn batch_history(
     _claims: Claims,
     State(state): State<Arc<AppState>>,
     ValidatedQuery(q): ValidatedQuery<BatchMetricsQuery>,
 ) -> AppResult<Json<BatchMetricsResponse>> {
-    // Window: span XOR start/end. Both supplied is ambiguous → 400.
-    if q.span.is_some() && (q.start.is_some() || q.end.is_some()) {
-        return Err(AppError::BadRequest(
-            "use either `span` or `start`/`end`, not both".into(),
-        ));
-    }
-    let now = chrono::Utc::now().timestamp();
-    let (start, end) = if let Some(span_str) = q.span.as_deref() {
-        let span = parse_span(span_str)?;
-        (now - span, now)
-    } else {
-        let end = q.end.unwrap_or(now);
-        let start = q.start.unwrap_or(end - DEFAULT_SPAN_SECS);
-        (start, end)
-    };
-    if end < start {
-        return Err(AppError::BadRequest("end must be >= start".into()));
-    }
+    let (start, end) = window::resolve(q.span.as_deref(), q.start, q.end, DEFAULT_SPAN_SECS)?;
 
     let resolution = match q.resolution.as_deref() {
         Some(r) if KNOWN_RESOLUTIONS.contains(&r) => r.to_string(),

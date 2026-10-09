@@ -39,6 +39,7 @@ mod screen_spec;
 mod smart_api;
 mod sse_shutdown;
 mod summary_api;
+mod window_api;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

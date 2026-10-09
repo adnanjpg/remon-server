@@ -16,6 +16,7 @@ use crate::routes::dtos::events::{
     EventActorDto, EventDto, EventRefDto, ListEventsQuery, ListEventsResponse,
 };
 use crate::routes::extractors::{Claims, ValidatedQuery};
+use crate::routes::window;
 use crate::state::AppState;
 use crate::storage::repositories::{AlertRepository, HostEventRepository, IncidentRepository};
 
@@ -217,18 +218,13 @@ impl TimelineRow {
     }
 }
 
-/// GET /events?start&end&kinds&sources&limit
+/// GET /events?span|start&end&kinds&sources&limit
 pub async fn list_events(
     _claims: Claims,
     State(state): State<Arc<AppState>>,
     ValidatedQuery(q): ValidatedQuery<ListEventsQuery>,
 ) -> AppResult<Json<ListEventsResponse>> {
-    let now = chrono::Utc::now().timestamp();
-    let end = q.end.unwrap_or(now);
-    let start = q.start.unwrap_or(end - DEFAULT_SPAN_SECS);
-    if end < start {
-        return Err(AppError::BadRequest("end must be >= start".to_string()));
-    }
+    let (start, end) = window::resolve(q.span.as_deref(), q.start, q.end, DEFAULT_SPAN_SECS)?;
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
 
     // Rejected rather than ignored: a cursor that silently does nothing reads

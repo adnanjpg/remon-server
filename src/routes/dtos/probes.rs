@@ -95,6 +95,9 @@ impl ReloadFailure {
 
 #[derive(Debug, Deserialize)]
 pub struct ProbeMetricRangeQuery {
+    /// Relative window ending now (`30m`, `24h`, `7d`, ...). Mutually
+    /// exclusive with `start`/`end`.
+    pub span: Option<String>,
     pub start: Option<i64>,
     pub end: Option<i64>,
     /// Optional resolution override. Only `"raw"` is populated today —
