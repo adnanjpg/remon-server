@@ -3,6 +3,40 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.26.0] - 2026-10-08
+
+### Added
+
+- Screens composed from a spec, and the `/query` endpoint behind them.
+- The assistant can show what the operator asks to see as dashboard widgets.
+- Opt-in scheduled database copies and a `backup` command.
+- Notifications say which server, series and page they are about.
+- Every history endpoint (`/metrics/*`, `/events`, `/logs`, probe metrics) accepts `span` (`30m`, `24h`, `7d`, ...) as `/metrics/batch` did, so the window ends at the server's clock rather than the client's.
+
+### Changed
+
+- **Pairing is no longer anonymous.** A window is opened by `remon-server pair` on the host or by `POST /auth/pair/open` from a paired device; `POST /auth/pair/initiate` opens nothing and only remains so older clients reach their code entry step.
+- **Web Push is built in, not a channel.** Each browser brings its own VAPID key with its subscription, and each subscribed device is its own opt-in; the `web-push` channel type and the server's VAPID keypair are gone.
+- A login replaces the device's earlier sessions.
+- Process owners are reported by user name rather than by uid.
+- Lifting a silence (`DELETE /alerts/{id}/silence`) or a pause (`DELETE /heartbeats/{id}/pause`) answers with the updated object, as setting it does, instead of an empty 204.
+- The summary's disk card leaves out volumes under 1 GiB, so a nearly full `/boot/efi` no longer takes it from the disk that matters.
+
+### Fixed
+
+- Service management on a host without a running systemd (containers, WSL) reports `NOT_SUPPORTED` instead of asking for elevated privileges or calling the unit missing.
+- The disk forecast leaves out container mounts still stored from before they were filtered; containerd's temporary mounts and snap-installed Docker's are filtered too.
+- The client address is read from the right of `X-Forwarded-For`, and a query token is accepted on WebSocket routes only.
+- Notification targets are checked at connect time, with more reserved ranges blocked.
+- Actions ask for confirmation in the app rather than through an API call.
+- `config.toml` is kept owner-only, with a warning when it is not.
+- The example disk probe no longer prints a doubled percent sign.
+
+### Upgrade
+
+- Schema changes are folded into the initial migration: `devices` gains `web_push_vapid_key`, `web_push_ref` and `web_push_min_severity`, `vapid_keys` is dropped, and `notification_channels.type` no longer allows `web-push` (remove such rows first). Apply these and update the SQLx migration checksum before starting this version; preserve existing data.
+- New devices pair through `remon-server pair` or an already paired device.
+
 ## [0.25.0] - 2026-09-26
 
 ### Added
