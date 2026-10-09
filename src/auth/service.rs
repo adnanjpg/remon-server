@@ -1,9 +1,6 @@
 //! Authentication service for device pairing and JWT token management
 
-use argon2::{
-    Argon2,
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
-};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -98,27 +95,20 @@ impl AuthService {
         hex::encode(bytes)
     }
 
-    /// Hash a device token using Argon2
+    /// Hash a device token using Argon2, with a fresh random salt.
     pub fn hash_token(token: &str) -> Result<String, String> {
-        let salt = SaltString::generate(&mut OsRng);
-        let argon2 = Argon2::default();
-
-        let hash = argon2
-            .hash_password(token.as_bytes(), &salt)
+        let hash: PasswordHash = Argon2::default()
+            .hash_password(token.as_bytes())
             .map_err(|e| format!("Failed to hash token: {}", e))?;
 
         Ok(hash.to_string())
     }
 
-    /// Verify a device token against stored hash
+    /// Verify a device token against stored hash. A string that isn't a
+    /// PHC hash verifies nothing.
     pub fn verify_token(token: &str, hash: &str) -> bool {
-        let parsed_hash = match PasswordHash::new(hash) {
-            Ok(h) => h,
-            Err(_) => return false,
-        };
-
         Argon2::default()
-            .verify_password(token.as_bytes(), &parsed_hash)
+            .verify_password(token.as_bytes(), hash)
             .is_ok()
     }
 
@@ -214,5 +204,38 @@ impl AuthService {
         }
 
         Ok(data.claims)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AuthService;
+
+    /// Device token hashes live in the database for as long as the device is
+    /// paired, so one written by an earlier argon2 release must keep
+    /// verifying after the crate is upgraded. This one came from 0.5.3.
+    const HASHED_BY_ARGON2_0_5: &str = "$argon2id$v=19$m=19456,t=2,p=1$LUY6ckIgcqar4DCl50tWvw$iYem8GemQim5qC7gGVYmfK029rMHQm1Defdwd6/40D0";
+
+    #[test]
+    fn a_stored_hash_from_an_earlier_release_still_verifies() {
+        assert!(AuthService::verify_token(
+            "remon-fixed-token",
+            HASHED_BY_ARGON2_0_5
+        ));
+        assert!(!AuthService::verify_token(
+            "another-token",
+            HASHED_BY_ARGON2_0_5
+        ));
+    }
+
+    #[test]
+    fn a_token_verifies_against_its_own_hash_only() {
+        let hash = AuthService::hash_token("device-token").expect("hash");
+        assert!(AuthService::verify_token("device-token", &hash));
+        assert!(!AuthService::verify_token("device-tokem", &hash));
+        assert!(!AuthService::verify_token(
+            "device-token",
+            "not a phc string"
+        ));
     }
 }
