@@ -253,3 +253,43 @@ async fn other_routes_keep_the_smaller_limit() {
         .await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn a_screen_sent_as_context_is_checked_before_the_ask() {
+    // The test app has no assistant configured, so an ask that passes the
+    // request gate stops at 503; one that fails it never gets that far.
+    let app = TestApp::spawn().await;
+    let token = app.pair_and_login().await;
+    let ask = |screen: serde_json::Value| serde_json::json!({ "question": "add disk I/O", "screen": screen });
+
+    let (status, _) = app
+        .request(
+            "POST",
+            "/assistant",
+            Some(&token),
+            Some(ask(serde_json::json!("x"))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let huge = "x".repeat(40 * 1024);
+    let (status, body) = app
+        .request(
+            "POST",
+            "/assistant",
+            Some(&token),
+            Some(ask(serde_json::json!({ "title": huge }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, _) = app
+        .request(
+            "POST",
+            "/assistant",
+            Some(&token),
+            Some(ask(serde_json::json!({ "title": "home", "root": { "type": "widget", "config": { "kind": "pressure" } } }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

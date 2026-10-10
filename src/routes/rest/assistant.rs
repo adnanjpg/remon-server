@@ -25,6 +25,9 @@ use crate::state::AppState;
 /// Longest question accepted. Diagnostic prompts are a sentence or two; the cap
 /// rejects a pathological body before it reaches the provider.
 const MAX_QUESTION_LEN: usize = 2000;
+/// A screen spec sent as context. Sixteen queries and twenty-four panels
+/// serialize to a few KiB; this leaves room without inviting a prompt bomb.
+const MAX_SCREEN_CONTEXT_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct AskRequest {
@@ -37,6 +40,11 @@ pub struct AskRequest {
     /// Per-ask dev overrides — rejected unless `[assistant] dev = true`.
     #[serde(default)]
     pub dev: Option<DevOverrides>,
+    /// The screen the operator is looking at (a spec, docs/screens.md), so
+    /// "add disk I/O here" can edit it. Context only: nothing is saved here;
+    /// an edit comes back as a proposed screen for the client to apply.
+    #[serde(default)]
+    pub screen: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,10 +88,29 @@ fn validate(state: &AppState, req: AskRequest) -> Result<AskParams, AppError> {
         ));
     }
 
+    let screen = match req.screen {
+        None | Some(serde_json::Value::Null) => None,
+        Some(spec) if !spec.is_object() => {
+            return Err(AppError::BadRequest(
+                "screen must be a screen spec object".to_string(),
+            ));
+        }
+        Some(spec) => {
+            let size = spec.to_string().len();
+            if size > MAX_SCREEN_CONTEXT_BYTES {
+                return Err(AppError::BadRequest(format!(
+                    "screen too large ({size} bytes, max {MAX_SCREEN_CONTEXT_BYTES})"
+                )));
+            }
+            Some(spec)
+        }
+    };
+
     Ok(AskParams {
         question: question.to_string(),
         history: req.history,
         dev: req.dev,
+        screen,
     })
 }
 

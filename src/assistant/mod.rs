@@ -172,6 +172,8 @@ pub struct AskParams {
     pub question: String,
     pub history: Vec<HistoryTurn>,
     pub dev: Option<DevOverrides>,
+    /// The screen the operator is looking at, if they asked from one.
+    pub screen: Option<Value>,
 }
 
 /// Replayed history is bounded so a chatty client can't grow the prompt
@@ -325,7 +327,7 @@ impl Assistant {
             messages.push(json!({ "role": "user", "content": question }));
             messages.push(json!({ "role": "assistant", "content": answer }));
         }
-        messages.push(json!({ "role": "user", "content": params.question }));
+        messages.push(json!({ "role": "user", "content": with_screen(&params.question, params.screen.as_ref()) }));
 
         // Write-actions the model drafts via `propose_*` tools accumulate here
         // and ride back on the outcome; the loop itself never mutates state.
@@ -598,9 +600,36 @@ impl Assistant {
     }
 }
 
+/// The operator's question, with the screen they asked it from attached. An
+/// edit has to come back whole (the client replaces the screen with it), so
+/// the model is told to carry over everything it was not asked to change.
+fn with_screen(question: &str, screen: Option<&Value>) -> String {
+    let Some(screen) = screen else {
+        return question.to_string();
+    };
+    format!(
+        "{question}\n\n\
+[Context: the operator is looking at this screen while asking.]\n\
+```json\n{screen}\n```\n\
+If they ask to change it, call propose_screen once with the whole edited screen: keep its \
+title unless asked, and keep every panel they did not mention exactly as it is and where it \
+is. If they ask about it rather than to change it, answer without proposing a screen."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_rides_along_with_the_question() {
+        assert_eq!(with_screen("why?", None), "why?");
+        let spec = json!({ "title": "home", "root": { "type": "widget", "config": { "kind": "pressure" } } });
+        let text = with_screen("add disk I/O", Some(&spec));
+        assert!(text.starts_with("add disk I/O\n\n"));
+        assert!(text.contains(r#""kind":"pressure""#), "{text}");
+        assert!(text.contains("propose_screen once with the whole edited screen"));
+    }
 
     #[test]
     fn clip_stops_on_a_char_boundary() {
