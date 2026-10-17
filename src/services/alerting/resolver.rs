@@ -10,8 +10,8 @@
 //! out-of-the-box.
 //!
 //! "Latest" = most recent `timestamp` per natural-key combo at
-//! resolution `'raw'`. Future aggregation modes (avg over 5m, max over
-//! 1h) live in v1.1; the v1 evaluator only needs current values.
+//! resolution `'raw'`. Windowed aggregates (`max(…, 5m)`) read the raw
+//! samples in between instead; see [`resolve_windowed`].
 //!
 //! All field names and table names come from compile-time whitelists,
 //! so the SQL we build with `format!` is injection-safe by construction

@@ -194,8 +194,8 @@ pub async fn get_probe_metric_history(
         window::resolve(q.span.as_deref(), q.start, q.end, DEFAULT_METRIC_SPAN_SECS)?;
     let resolution = q.resolution.unwrap_or_else(|| "raw".to_string());
     if resolution != "raw" {
-        // Rollup for probe metrics not in MVP. Surface the limitation
-        // explicitly rather than return empty silently.
+        // Probe metrics are not rolled up. Say so rather than answer with
+        // an empty series.
         return Err(AppError::BadRequest(
             "only resolution=raw is supported for probe metrics today".into(),
         ));

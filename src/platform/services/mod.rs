@@ -187,8 +187,8 @@ pub trait ServiceManager: Send + Sync {
     }
 
     /// List scheduled timer units. Returns NotSupported on platforms without
-    /// a native timer concept (OpenRC, Windows SCM — use cron/Task Scheduler
-    /// instead, covered by a separate ScheduledTaskManager in Phase 2).
+    /// a native timer concept (OpenRC, Windows SCM), where scheduled work
+    /// lives in cron or Task Scheduler instead.
     async fn list_timers(&self) -> Result<Vec<TimerUnit>, ServiceError> {
         Err(ServiceError::NotSupported)
     }

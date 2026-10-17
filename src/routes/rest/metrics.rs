@@ -616,7 +616,7 @@ pub async fn components_history(
 
 // ===== Batch =====
 
-/// Whitelist for `?resources=`. Pressure/probe stay out of MVP — they
+/// Whitelist for `?resources=`. Pressure and probes are left out: they
 /// need a sub-key (`pressure:cpu`, `probe:nginx:rps`) the simple
 /// comma-list shape can't express cleanly.
 pub const BATCH_RESOURCES: &[&str] = &[

@@ -1,9 +1,9 @@
 /// Windows Service Control Manager — PowerShell shell-out implementation.
 ///
 /// Uses `Get-Service` / `Start-Service` / `Stop-Service` etc. via PowerShell
-/// so no unsafe Win32 bindings are required in Phase 2.
-/// Phase 3 can swap this for direct SCM API calls using the `windows` crate
-/// (Win32_System_Services) for lower latency and richer error codes.
+/// so no unsafe Win32 bindings are required. Direct SCM API calls
+/// (Win32_System_Services) would answer faster and with richer error codes,
+/// at the cost of that unsafe surface.
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;

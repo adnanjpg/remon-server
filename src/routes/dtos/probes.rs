@@ -100,8 +100,8 @@ pub struct ProbeMetricRangeQuery {
     pub span: Option<String>,
     pub start: Option<i64>,
     pub end: Option<i64>,
-    /// Optional resolution override. Only `"raw"` is populated today —
-    /// rollup pipeline for probe metrics is not in MVP.
+    /// Optional resolution override. Only `"raw"` exists: probe metrics are
+    /// not rolled up.
     pub resolution: Option<String>,
     pub limit: Option<u32>,
     /// Canonical labels JSON (sorted keys, no whitespace). Filters to a
