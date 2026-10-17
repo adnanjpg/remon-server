@@ -142,7 +142,7 @@ api_key = ""
 model = "gemini-2.5-flash"
 # Response token ceiling per model turn.
 # Env: REMON__ASSISTANT__MAX_TOKENS
-max_tokens = 2048
+max_tokens = 8192
 # Optional Prometheus server for the prometheus_query tool. Empty hides it.
 # Env: REMON__ASSISTANT__PROMETHEUS_URL
 prometheus_url = ""

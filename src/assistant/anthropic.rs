@@ -270,6 +270,10 @@ struct StreamAssembler {
     /// Accumulated `input_json_delta` fragments per tool_use block index.
     partial_json: std::collections::HashMap<usize, String>,
     usage: Value,
+    /// From `message_delta`; `max_tokens` means the turn was cut off.
+    stop_reason: Option<String>,
+    /// Arguments that did not parse, kept until `finish` knows why.
+    broken_tool_input: Option<String>,
 }
 
 impl StreamAssembler {
@@ -352,8 +356,16 @@ impl StreamAssembler {
                     let input: Value = if acc.trim().is_empty() {
                         json!({})
                     } else {
-                        serde_json::from_str(&acc)
-                            .with_context(|| format!("tool_use input was not valid json: {acc}"))?
+                        match serde_json::from_str(&acc) {
+                            Ok(input) => input,
+                            // A turn cut off at max_tokens ends mid-arguments.
+                            // Only `message_delta` says whether that is what
+                            // happened, so the verdict waits for `finish`.
+                            Err(_) => {
+                                self.broken_tool_input.get_or_insert(acc);
+                                json!({})
+                            }
+                        }
                     };
                     if let Some(block) = self.blocks.get_mut(index) {
                         block["input"] = input;
@@ -365,6 +377,9 @@ impl StreamAssembler {
                     && let Some(usage) = self.usage.as_object_mut()
                 {
                     usage.insert("output_tokens".into(), out);
+                }
+                if let Some(reason) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    self.stop_reason = Some(reason.to_string());
                 }
             }
             "error" => {
@@ -380,13 +395,19 @@ impl StreamAssembler {
         Ok(None)
     }
 
-    /// Produce the non-streaming-shaped payload: `{ content, usage }`.
+    /// Produce the non-streaming-shaped payload: `{ content, usage, stop_reason }`.
     fn finish(self) -> Result<Value> {
+        let truncated = self.stop_reason.as_deref() == Some("max_tokens");
+        if let Some(acc) = self.broken_tool_input
+            && !truncated
+        {
+            anyhow::bail!("tool_use input was not valid json: {acc}");
+        }
         let blocks: Vec<Value> = self.blocks.into_iter().filter(|b| !b.is_null()).collect();
         if blocks.is_empty() {
             anyhow::bail!("assistant stream ended without content blocks");
         }
-        Ok(json!({ "content": blocks, "usage": self.usage }))
+        Ok(json!({ "content": blocks, "usage": self.usage, "stop_reason": self.stop_reason }))
     }
 }
 
@@ -606,5 +627,43 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("overloaded"));
+    }
+
+    /// A turn cut off at max_tokens ends mid-arguments: that must reach the
+    /// loop as a truncated turn to retry, not as a parse error. The same
+    /// broken arguments on a turn that finished normally still fail.
+    #[test]
+    fn stream_assembler_reports_a_truncated_turn() {
+        let frames = |stop: &str| {
+            vec![
+                (
+                    "content_block_start",
+                    json!({ "index": 0, "content_block": { "type": "tool_use", "id": "t", "name": "propose_screen", "input": {} } }).to_string(),
+                ),
+                (
+                    "content_block_delta",
+                    json!({ "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"title\":\"Inci" } }).to_string(),
+                ),
+                ("content_block_stop", json!({ "index": 0 }).to_string()),
+                (
+                    "message_delta",
+                    json!({ "delta": { "stop_reason": stop }, "usage": { "output_tokens": 2048 } }).to_string(),
+                ),
+            ]
+        };
+
+        let mut a = StreamAssembler::default();
+        for (event, data) in frames("max_tokens") {
+            a.apply(event, &data).unwrap();
+        }
+        let payload = a.finish().unwrap();
+        assert_eq!(payload["stop_reason"], "max_tokens");
+
+        let mut b = StreamAssembler::default();
+        for (event, data) in frames("tool_use") {
+            b.apply(event, &data).unwrap();
+        }
+        let err = b.finish().unwrap_err();
+        assert!(err.to_string().contains("not valid json"), "{err}");
     }
 }

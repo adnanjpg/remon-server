@@ -199,6 +199,9 @@ fn clip(s: &str, max: usize) -> &str {
 /// Dev mode can raise limits, but never unbounded.
 const DEV_MAX_STEPS_CEILING: usize = 50;
 const DEV_MAX_TOKENS_CEILING: u32 = 32_768;
+/// A turn cut off at max_tokens is retried with four times the room until it
+/// reaches this; it bounds what one runaway turn can cost.
+const TRUNCATED_RETRY_CEILING: u32 = 16_384;
 
 /// Chars of each tool result echoed into the trace.
 const TRACE_RESULT_PREVIEW_CHARS: usize = 600;
@@ -208,8 +211,10 @@ const TRACE_RESULT_PREVIEW_CHARS: usize = 600;
 /// stops a confused model from looping forever.
 const MAX_STEPS: usize = 10;
 
-/// Per-request timeout for a single chat/completions round trip.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Per-request timeout for a single chat/completions round trip, streamed body
+/// included. A turn that thinks at length and then writes a whole screen runs
+/// past a minute on its own; this still stops one that has hung.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 const SYSTEM_PROMPT: &str = "\
 You are the operator assistant for a self-hosted server monitored by Remon. \
@@ -338,9 +343,27 @@ impl Assistant {
         for step in 0..max_steps {
             emit(sink, StreamEvent::Model { step }).await?;
             let turn_started = Instant::now();
-            let (message, usage) = self
-                .chat(&messages, model, max_tokens, with_tools, sink)
-                .await?;
+            // A turn cut off at max_tokens holds no usable answer: thinking can
+            // spend the whole budget, and a tool call stops mid-arguments. Run
+            // it again with more room rather than act on half of it.
+            let mut turn_max = max_tokens;
+            let (message, usage) = loop {
+                let (message, usage, truncated) = self
+                    .chat(&messages, model, turn_max, with_tools, sink)
+                    .await?;
+                if !truncated {
+                    break (message, usage);
+                }
+                if turn_max >= TRUNCATED_RETRY_CEILING {
+                    bail!(
+                        "assistant reply did not fit in {turn_max} output tokens; \
+                         raise [assistant] max_tokens"
+                    );
+                }
+                let next = (turn_max * 4).min(TRUNCATED_RETRY_CEILING);
+                warn!("assistant turn {step} hit max_tokens={turn_max}, retrying with {next}");
+                turn_max = next;
+            };
             if dev.trace {
                 trace.push(json!({
                     "type": "model",
@@ -445,7 +468,7 @@ impl Assistant {
         max_tokens: u32,
         with_tools: bool,
         sink: Option<&EventSink>,
-    ) -> Result<(Value, Option<Value>)> {
+    ) -> Result<(Value, Option<Value>, bool)> {
         let base = self.cfg.base_url.trim_end_matches('/');
 
         if anthropic::is_native(base) {
@@ -494,7 +517,9 @@ impl Assistant {
                         .unwrap_or(0),
                 );
             }
-            return Ok((anthropic::to_openai_message(&payload)?, usage));
+            let truncated =
+                payload.get("stop_reason").and_then(Value::as_str) == Some("max_tokens");
+            return Ok((anthropic::to_openai_message(&payload)?, usage, truncated));
         }
 
         let url = format!("{base}/chat/completions");
@@ -519,7 +544,11 @@ impl Assistant {
             .pointer("/choices/0/message")
             .cloned()
             .context("assistant response had no choices[0].message")?;
-        Ok((message, payload.get("usage").cloned()))
+        let truncated = payload
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            == Some("length");
+        Ok((message, payload.get("usage").cloned(), truncated))
     }
 
     /// `send_checked_with_retry` + JSON body parse, for buffered round trips.

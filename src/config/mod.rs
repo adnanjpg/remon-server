@@ -549,7 +549,7 @@ fn default_assistant_model() -> String {
 }
 
 fn default_assistant_max_tokens() -> u32 {
-    2048
+    8192
 }
 
 impl Config {
