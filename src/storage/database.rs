@@ -70,6 +70,21 @@ impl Database {
             .pragma("wal_autocheckpoint", "1000")
             .pragma("journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES.to_string());
 
+        // Switching a new file to WAL writes its header, and a full pool opens
+        // its connections at once: two of them upgrading from a read to that
+        // write is a deadlock SQLite refuses on the spot, without waiting out
+        // `busy_timeout`. One in five first boots failed that way. One
+        // connection makes the switch alone; the mode persists in the file, so
+        // every connection after it only reads it. (On `:memory:` this opens
+        // and drops a database of its own, which costs nothing.)
+        {
+            use sqlx::Connection;
+            sqlx::SqliteConnection::connect_with(&opts)
+                .await?
+                .close()
+                .await?;
+        }
+
         // sqlx's idle/lifetime defaults target network databases; against a
         // local file reaping only discards a warm page cache. Holding the pool
         // full also keeps an in-memory database alive.
@@ -109,5 +124,33 @@ impl Database {
     /// Get raw pool (for tests, or for operations that span multiple repos).
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A brand-new file opened by a full pool: every connection's pragmas
+    /// race to switch it to WAL.
+    #[tokio::test]
+    async fn a_fresh_file_opens_with_a_full_pool() {
+        let dir = std::env::temp_dir().join(format!("remon-walrace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut failures = Vec::new();
+        for i in 0..30 {
+            let path = dir.join(format!("fresh{i}.sqlite3"));
+            match Database::connect(&format!("sqlite:{}", path.display()), 5).await {
+                Ok(db) => db.pool().close().await,
+                Err(e) => failures.push(format!("{i}: {e}")),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            failures.is_empty(),
+            "{} of 30 failed: {failures:?}",
+            failures.len()
+        );
     }
 }
