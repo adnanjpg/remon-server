@@ -321,7 +321,7 @@ async fn seed(pool: &SqlitePool) -> i64 {
               + (SELECT COUNT(*) FROM metrics_smart) + (SELECT COUNT(*) FROM logs)
               + (SELECT COUNT(*) FROM host_events) + (SELECT COUNT(*) FROM alert_events)
               + (SELECT COUNT(*) FROM probe_runs) + (SELECT COUNT(*) FROM heartbeat_pings)
-              + (SELECT COUNT(*) FROM incident_snapshots)",
+              + (SELECT COUNT(*) FROM incidents) + (SELECT COUNT(*) FROM incident_frames)",
     ))
     .fetch_one(pool)
     .await
@@ -476,8 +476,9 @@ async fn seed_operational(pool: &SqlitePool) {
     let (ticks, base, step) = span(ALERT_EVENTS_RATE);
     stmts.push(format!(
         "{cte} INSERT INTO alert_events
-           (rule_id, label_set, event_type, severity, occurred_at, metric_value, notified)
-         SELECT 1, '{{}}', CASE n % 2 WHEN 0 THEN 'fired' ELSE 'resolved' END,
+           (rule_id, rule_name, label_set, event_type, severity, occurred_at, metric_value,
+            notified)
+         SELECT 1, 'bench-rule', '{{}}', CASE n % 2 WHEN 0 THEN 'fired' ELSE 'resolved' END,
                 'warn', {base} + n*{step}, 91.5, 1
          FROM t",
         cte = series(ticks)
@@ -503,16 +504,26 @@ async fn seed_operational(pool: &SqlitePool) {
         keys = ints_of(HEARTBEAT_CHECKS)
     ));
 
-    // Few rows, but each carries a captured bundle — the reason a query that
-    // selects `bundle` when it only needs the row's metadata costs what it does.
+    // Few episodes, but each carries frames with a captured payload — the reason
+    // a query that reads `payload` when it only needs an episode's metadata
+    // costs what it does. Closed, so retention may reap them.
     let (ticks, base, step) = span(INCIDENTS_RATE);
     stmts.push(format!(
-        "{cte} INSERT INTO incident_snapshots
-           (created_at, trigger_kind, category, rule_id, rule_name, label_set,
-            metric_value, bundle)
-         SELECT {base} + n*{step}, 'alert', 'resource', 1, 'bench-rule', '{{}}',
-                91.5, hex(zeroblob(8192))
+        "{cte} INSERT INTO incidents
+           (id, opened_at, closed_at, close_reason, trigger_kind, category, rule_id,
+            rule_name, label_set, trigger_value, worst_value)
+         SELECT n + 1, {base} + n*{step}, {base} + n*{step} + 900, 'resolved', 'alert',
+                'resource', 1, 'bench-rule', '{{}}', 91.5, 97.0
          FROM t",
+        cte = series(ticks)
+    ));
+    stmts.push(format!(
+        "{cte} INSERT INTO incident_frames (incident_id, seq, kind, captured_at, payload)
+         SELECT n + 1, f.seq, f.kind, {base} + n*{step} + f.seq * 300,
+                json_object('bundle', hex(zeroblob(4096)))
+         FROM t CROSS JOIN (SELECT 0 AS seq, 'onset' AS kind
+                            UNION ALL SELECT 1, 'peak'
+                            UNION ALL SELECT 2, 'resolution') f",
         cte = series(ticks)
     ));
 
@@ -1446,7 +1457,7 @@ async fn dbbench_retention() {
         "heartbeat_pings",
         "alert_events",
         "host_events",
-        "incident_snapshots",
+        "incidents",
     ];
     let now = chrono::Utc::now().timestamp();
 
