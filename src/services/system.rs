@@ -313,11 +313,16 @@ fn is_loopback(name: &str) -> bool {
 /// Container runtimes' own mounts (overlay rootfs, netns, shm) live under
 /// their data roots. The roots themselves stay visible: a dedicated
 /// `/var/lib/docker` partition is a real volume that can fill.
+///
+/// containerd also mounts image layers for the length of an unpack at
+/// `/tmp/containerd-mount<N>`, outside its root, and each one would otherwise
+/// leave a volume behind in history that existed for seconds.
 const HIDDEN_MOUNT_PREFIXES: &[&str] = &[
     "/var/lib/docker/",
     "/var/lib/containerd/",
     "/var/lib/containers/",
     "/var/snap/docker/common/var-lib-docker/",
+    "/tmp/containerd-mount",
 ];
 
 pub fn is_hidden_mount(mount: &str) -> bool {
@@ -473,5 +478,22 @@ mod network_filter_tests {
         assert!(!is_virtual_interface("wg0"));
         assert!(!is_virtual_interface("tailscale0"));
         assert!(!is_virtual_interface("utun2"));
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::is_hidden_mount;
+
+    #[test]
+    fn container_runtime_mounts_are_hidden_and_their_roots_are_not() {
+        assert!(is_hidden_mount("/var/lib/docker/overlay2/abc/merged"));
+        assert!(is_hidden_mount(
+            "/var/lib/containerd/tmpmounts/containerd-mount4206290679"
+        ));
+        assert!(is_hidden_mount("/tmp/containerd-mount2562324440"));
+        assert!(!is_hidden_mount("/var/lib/docker"));
+        assert!(!is_hidden_mount("/tmp"));
+        assert!(!is_hidden_mount("/"));
     }
 }
