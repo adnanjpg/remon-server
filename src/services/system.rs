@@ -175,12 +175,6 @@ fn read_cached_bytes() -> u64 {
 /// First-tick `interval_secs` is near-zero, so we floor at 0 to avoid
 /// nonsensical infinities. Container-overlay mounts are filtered out.
 pub fn get_disk_stats(disks: &Disks, interval_secs: f64, timestamp: i64) -> Vec<DiskStats> {
-    let safe_div = if interval_secs > 0.0 {
-        interval_secs
-    } else {
-        1.0
-    };
-
     disks
         .iter()
         .filter(|d| !is_hidden_mount(&d.mount_point().to_string_lossy()))
@@ -190,16 +184,12 @@ pub fn get_disk_stats(disks: &Disks, interval_secs: f64, timestamp: i64) -> Vec<
             let used = total.saturating_sub(available);
             let usage = d.usage();
 
-            let read_per_sec = if interval_secs > 0.0 {
-                (usage.read_bytes as f64 / safe_div) as u64
-            } else {
-                0
-            };
-            let write_per_sec = if interval_secs > 0.0 {
-                (usage.written_bytes as f64 / safe_div) as u64
-            } else {
-                0
-            };
+            let read_per_sec = disk_rate(usage.read_bytes, usage.total_read_bytes, interval_secs);
+            let write_per_sec = disk_rate(
+                usage.written_bytes,
+                usage.total_written_bytes,
+                interval_secs,
+            );
 
             DiskStats {
                 mount_point: d.mount_point().to_string_lossy().to_string(),
@@ -216,6 +206,20 @@ pub fn get_disk_stats(disks: &Disks, interval_secs: f64, timestamp: i64) -> Vec<
             }
         })
         .collect()
+}
+
+/// Bytes per second from one refresh's delta.
+///
+/// A disk sysinfo discovers while running (a mount that appeared since boot)
+/// starts from a zero baseline, so its first delta is everything the device
+/// has moved since the kernel started counting — a 15 GB/s "burst" written
+/// into history. A delta equal to the running total is that first reading,
+/// and reads as no rate rather than all of it.
+fn disk_rate(delta: u64, total: u64, interval_secs: f64) -> u64 {
+    if interval_secs <= 0.0 || (delta == total && total > 0) {
+        return 0;
+    }
+    (delta as f64 / interval_secs) as u64
 }
 
 /// Collect network stats.
@@ -483,7 +487,19 @@ mod network_filter_tests {
 
 #[cfg(test)]
 mod disk_tests {
-    use super::is_hidden_mount;
+    use super::{disk_rate, is_hidden_mount};
+
+    #[test]
+    fn a_disk_seen_for_the_first_time_has_no_rate_yet() {
+        // Steady state: the delta is a slice of the running total.
+        assert_eq!(disk_rate(4_000, 1_000_000, 2.0), 2_000);
+        assert_eq!(disk_rate(0, 1_000_000, 2.0), 0);
+        // Discovered mid-run: the whole total arrives as one delta.
+        assert_eq!(disk_rate(15_451_615_295, 15_451_615_295, 2.0), 0);
+        // A device that has never moved a byte is just idle.
+        assert_eq!(disk_rate(0, 0, 2.0), 0);
+        assert_eq!(disk_rate(4_000, 1_000_000, 0.0), 0);
+    }
 
     #[test]
     fn container_runtime_mounts_are_hidden_and_their_roots_are_not() {
