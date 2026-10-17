@@ -29,8 +29,12 @@ pub fn definition() -> Value {
 operator wants to see, chart, watch or compare something, instead of describing numbers. \
 The app fetches the data itself, so write no figures in your answer.\n\
 \n\
-A screen is {{title, range, root}}; range is one of {ranges} (default 1h). root is a node; \
-nodes by `type`:\n\
+A screen is {{title, range, window?, marks?, root}}; range is one of {ranges} (default 1h), \
+a stretch ending now. window {{start, end}} (unix seconds) fixes the screen on a past \
+stretch instead: use it to look at a moment, e.g. from 30 minutes before an alert to 15 \
+after. marks [{{at, until?, label, severity: info|warn|error}}] draw moments on every \
+chart (the alert firing, a restart); each must fall inside the screen's time. root is a \
+node; nodes by `type`:\n\
 - grid {{columns 1-4, children: [node]}}: side by side, wrapping.\n\
 - tabs {{tabs: [{{title, child: node}}]}}.\n\
 - line {{title, series: [{{label?, query}}], range?}}: history, up to 8 series on one chart \
@@ -45,7 +49,12 @@ a short burst.\n\
 resource (cpu|memory|disk|network) and range; live-kpi takes source \
 (cpu|memory|disk-io|network); status-summary takes summary \
 (host|services|containers|alerts); probe-metric takes probe, metric, viz?, labels?; the \
-rest take nothing.\n\
+rest take nothing. Built-in cards show live or 'last N' data, never a past window.\n\
+- events {{title, kinds?, sources?}}: what happened in the screen's time: alert \
+transitions, host events (boot, oom_kill, service restarts), incidents. kinds filters \
+by event kind, sources by system|operator|agent.\n\
+- note {{text}}: your finding in a sentence or three of markdown: the cause, what to \
+look at, what to do. No figures: the panels carry them.\n\
 \n\
 A query is {{namespace, field, labels?, limit?}}, the names query_metric uses. line \
 queries must be one of these charted namespaces:\n{catalog}\n\
@@ -66,6 +75,19 @@ error names what exists; fix the spec and call again.",
                 "properties": {
                     "title": { "type": "string", "description": "Short screen title." },
                     "range": { "type": "string", "enum": ranges },
+                    "window": {
+                        "type": "object",
+                        "properties": {
+                            "start": { "type": "integer" },
+                            "end": { "type": "integer" }
+                        },
+                        "description": "A fixed past stretch, unix seconds; overrides range."
+                    },
+                    "marks": {
+                        "type": "array",
+                        "items": { "type": "object" },
+                        "description": "Moments drawn on every chart: {at, until?, label, severity?}."
+                    },
                     "root": {
                         "type": "object",
                         "description": "The top node (see the tool description); usually a grid."

@@ -41,6 +41,14 @@ const MAX_CHILDREN: usize = 12;
 const MAX_TABS: usize = 6;
 const MAX_LINE_SERIES: usize = 8;
 const MAX_TABLE_COLUMNS: usize = 6;
+const MAX_MARKS: usize = 12;
+const MAX_NOTE_CHARS: usize = 1500;
+const MAX_EVENT_FILTERS: usize = 20;
+const EVENT_SOURCES: &[&str] = &["system", "operator", "agent"];
+/// A fixed window: a minute at least, a month at most, and in the past —
+/// it looks at something that happened.
+const MIN_WINDOW_SECS: i64 = 60;
+const MAX_WINDOW_SECS: i64 = 31 * 86_400;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +57,45 @@ pub struct Screen {
     /// Window every time-based panel uses unless it sets its own.
     #[serde(default = "default_range")]
     pub range: String,
+    /// A fixed stretch of time instead of `range` ending now: what an
+    /// investigation looks at ("from half an hour before the alert to a
+    /// quarter after"). A panel's own `range` still means "ending now".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<Window>,
+    /// Moments drawn on every chart: the alert that fired, a restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
     pub root: Node,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Window {
+    /// Unix seconds.
+    pub start: i64,
+    pub end: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    /// Unix seconds.
+    pub at: i64,
+    /// End of a stretch (an incident that lasted); absent for an instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    pub label: String,
+    #[serde(default)]
+    pub severity: Severity,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    #[default]
+    Warn,
+    Error,
 }
 
 fn default_range() -> String {
@@ -100,6 +146,21 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         config: Value,
+    },
+    /// What happened in the screen's window: alert transitions, host events
+    /// (boots, OOM kills, restarts), incidents. `GET /events`, filtered.
+    Events {
+        title: String,
+        /// Event kinds to keep, e.g. `alert_fired`, `oom_kill`; all when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<String>,
+        /// `system`, `operator`, `agent`; all when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
+    },
+    /// A finding in words, markdown. The panels around it carry the numbers.
+    Note {
+        text: String,
     },
 }
 
@@ -182,6 +243,45 @@ fn range_names() -> String {
         .join(", ")
 }
 
+/// The stretch of time a panel reads: a named range ending now, or the
+/// screen's fixed window.
+#[derive(Debug, Clone, Copy)]
+enum Span<'a> {
+    Range(&'a str),
+    Fixed(Window),
+}
+
+impl Span<'_> {
+    fn bounds(self, now: i64) -> (i64, i64) {
+        match self {
+            Span::Range(r) => (now - range_secs(r).unwrap_or(3600), now),
+            Span::Fixed(w) => (w.start, w.end),
+        }
+    }
+
+    /// For error messages: "in the last 1h", "in the screen's window".
+    fn describe(self) -> String {
+        match self {
+            Span::Range(r) => format!("in the last {r}"),
+            Span::Fixed(_) => "in the screen's window".to_string(),
+        }
+    }
+}
+
+/// A fixed window must be a real stretch of the past.
+fn check_window(w: Window, now: i64) -> Result<(), String> {
+    let span = w.end - w.start;
+    if !(MIN_WINDOW_SECS..=MAX_WINDOW_SECS).contains(&span) {
+        return Err(format!(
+            "window must span {MIN_WINDOW_SECS}s to {MAX_WINDOW_SECS}s; this one spans {span}s"
+        ));
+    }
+    if w.end > now + 300 {
+        return Err("window must not end in the future".to_string());
+    }
+    Ok(())
+}
+
 /// Validate a model- or user-written spec and return it canonical: defaults
 /// filled, titles trimmed, widget configs normalized. Every problem found is
 /// reported, one per line, each prefixed with where it is.
@@ -201,13 +301,49 @@ pub async fn validate(state: &AppState, input: &Value) -> Result<Value, String> 
             ),
         );
     }
+    let now = chrono::Utc::now().timestamp();
+    let mut window = screen.window;
+    if let Some(w) = window
+        && let Err(e) = check_window(w, now)
+    {
+        ctx.err("window", e);
+        window = None;
+    }
+
     let range = screen.range.clone();
+    let span = match window {
+        Some(w) => Span::Fixed(w),
+        None => Span::Range(&range),
+    };
+
+    if screen.marks.len() > MAX_MARKS {
+        ctx.err("marks", format!("at most {MAX_MARKS} marks"));
+    }
+    let (start, end) = span.bounds(now);
+    for (i, mark) in screen.marks.iter_mut().enumerate() {
+        let at = format!("marks[{i}]");
+        mark.label = ctx.title(&mark.label, &at);
+        if mark.until.is_some_and(|u| u <= mark.at) {
+            ctx.err(&at, "until must come after at".to_string());
+        }
+        // A mark off the time axis would be drawn nowhere.
+        if mark.at < start || mark.at > end {
+            ctx.err(
+                &at,
+                format!(
+                    "at {} is outside the screen's time ({start} to {end})",
+                    mark.at
+                ),
+            );
+        }
+    }
+
     walk(
         state,
         &mut screen.root,
         "root".to_string(),
         1,
-        &range,
+        span,
         &mut ctx,
     )
     .await;
@@ -254,14 +390,14 @@ impl Ctx {
     }
 }
 
-/// A panel's own range if valid, else the screen's; `None` after reporting a
-/// bad one, since its queries cannot be checked against an unknown window.
+/// A panel's own range if valid, else the screen's time; `None` after
+/// reporting a bad one, since its queries cannot be checked against it.
 fn own_window<'a>(
     own: Option<&'a str>,
-    screen: &'a str,
+    screen: Span<'a>,
     path: &str,
     ctx: &mut Ctx,
-) -> Option<&'a str> {
+) -> Option<Span<'a>> {
     match own {
         Some(r) if range_secs(r).is_none() => {
             ctx.err(
@@ -270,7 +406,7 @@ fn own_window<'a>(
             );
             None
         }
-        Some(r) => Some(r),
+        Some(r) => Some(Span::Range(r)),
         None => Some(screen),
     }
 }
@@ -280,7 +416,7 @@ fn walk<'a>(
     node: &'a mut Node,
     path: String,
     depth: usize,
-    range: &'a str,
+    range: Span<'a>,
     ctx: &'a mut Ctx,
 ) -> BoxFuture<'a, ()> {
     Box::pin(async move {
@@ -395,12 +531,53 @@ fn walk<'a>(
                     Err(e) => ctx.err(&path, e),
                 }
             }
+            Node::Events {
+                title,
+                kinds,
+                sources,
+            } => {
+                ctx.panels += 1;
+                *title = ctx.title(title, &path);
+                // An empty feed is an answer ("nothing happened"), so only
+                // the filters are checked, not the data.
+                if kinds.len() > MAX_EVENT_FILTERS || kinds.iter().any(|k| k.trim().is_empty()) {
+                    ctx.err(
+                        &path,
+                        format!("kinds holds up to {MAX_EVENT_FILTERS} non-empty names"),
+                    );
+                }
+                if let Some(bad) = sources
+                    .iter()
+                    .find(|s| !EVENT_SOURCES.contains(&s.as_str()))
+                {
+                    ctx.err(
+                        &path,
+                        format!(
+                            "unknown source '{bad}'; sources: {}",
+                            EVENT_SOURCES.join(", ")
+                        ),
+                    );
+                }
+            }
+            Node::Note { text } => {
+                ctx.panels += 1;
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    ctx.err(&path, "a note needs text".to_string());
+                } else if trimmed.chars().count() > MAX_NOTE_CHARS {
+                    ctx.err(
+                        &path,
+                        format!("a note holds at most {MAX_NOTE_CHARS} characters"),
+                    );
+                }
+                *text = trimmed.to_string();
+            }
         }
     })
 }
 
 /// A `line` series: chartable, and with data in the window it will draw.
-async fn check_history(state: &AppState, q: &Query, range: &str) -> Result<(), String> {
+async fn check_history(state: &AppState, q: &Query, range: Span<'_>) -> Result<(), String> {
     let catalog = series_catalog();
     let Some((_, fields, key)) = catalog.iter().find(|(ns, ..)| *ns == q.namespace) else {
         let names: Vec<&str> = catalog.iter().map(|(ns, ..)| *ns).collect();
@@ -435,8 +612,7 @@ async fn check_history(state: &AppState, q: &Query, range: &str) -> Result<(), S
         return Err("limit must be 1-50".to_string());
     }
 
-    let now = chrono::Utc::now().timestamp();
-    let start = now - range_secs(range).unwrap_or(3600);
+    let (start, now) = range.bounds(chrono::Utc::now().timestamp());
     let has_data = |rows: &[crate::storage::repositories::FieldSeries]| {
         rows.iter()
             .any(|s| s.points.iter().any(|(_, v)| v.is_some()))
@@ -457,8 +633,10 @@ async fn check_history(state: &AppState, q: &Query, range: &str) -> Result<(), S
     }
     let (Some(label), Some(value)) = (key, key_filter) else {
         return Err(format!(
-            "no {}.{} data in the last {range}",
-            q.namespace, q.field
+            "no {}.{} data {}",
+            q.namespace,
+            q.field,
+            range.describe()
         ));
     };
     // Name what does exist, so the model can correct a guessed key.
@@ -473,8 +651,9 @@ async fn check_history(state: &AppState, q: &Query, range: &str) -> Result<(), S
     seen.sort_unstable();
     seen.truncate(30);
     Err(format!(
-        "no {} with {label}='{value}' in the last {range}; seen: {}",
+        "no {} with {label}='{value}' {}; seen: {}",
         q.namespace,
+        range.describe(),
         if seen.is_empty() {
             "none".to_string()
         } else {

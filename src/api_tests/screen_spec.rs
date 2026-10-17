@@ -278,3 +278,116 @@ async fn table_columns_aggregate_over_the_window() {
         assert!(err.contains(want), "missing {want:?} in:\n{err}");
     }
 }
+
+#[tokio::test]
+async fn an_investigation_screen_reads_its_own_window() {
+    let app = TestApp::spawn().await;
+    let now = chrono::Utc::now().timestamp();
+    // `backup` ran two hours ago and not since.
+    let then = now - 2 * 3600;
+    sqlx::query(
+        "INSERT INTO metrics_process
+           (resolution, timestamp, name, pid_count, cpu_percent, memory_bytes)
+         VALUES ('raw', ?, 'backup', 1, 80.0, 1000)",
+    )
+    .bind(then)
+    .execute(&app.state.db)
+    .await
+    .expect("seed process");
+
+    let body = |window: Value, marks: Value| {
+        json!({
+            "title": "disk alert",
+            "window": window,
+            "marks": marks,
+            "root": { "type": "grid", "children": [
+                { "type": "note", "text": "  The backup job filled the disk.  " },
+                line("backup", "process", "cpu_percent", json!({ "name": "backup" })),
+                { "type": "table", "title": "busiest", "columns": [
+                    { "label": "cpu", "agg": "avg", "query": { "namespace": "process", "field": "cpu_percent" } }
+                ] },
+                { "type": "events", "title": "what happened", "kinds": ["alert_fired"], "sources": ["system"] }
+            ] }
+        })
+    };
+    let window = json!({ "start": then - 1800, "end": then + 900 });
+    let marks = json!([{ "at": then, "label": "disk alert", "severity": "error" }]);
+
+    let out = validate(&app.state, &body(window.clone(), marks.clone()))
+        .await
+        .expect("valid in its window");
+    assert_eq!(out["window"], window);
+    assert_eq!(out["marks"][0]["severity"], "error");
+    assert_eq!(
+        out["root"]["children"][0]["text"],
+        "The backup job filled the disk."
+    );
+
+    // The same panels against "the last hour" find nothing to draw.
+    let mut no_window = body(json!(null), json!([]));
+    no_window.as_object_mut().unwrap().remove("window");
+    let err = errors(&app, no_window).await;
+    assert!(
+        err.contains("no process with name='backup' in the last 1h"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn windows_marks_and_new_panels_are_checked() {
+    let app = TestApp::spawn().await;
+    let now = chrono::Utc::now().timestamp();
+    let screen = |window: Value, marks: Value, root: Value| json!({ "title": "x", "window": window, "marks": marks, "root": root });
+    let note = |text: &str| json!({ "type": "note", "text": text });
+
+    let err = errors(
+        &app,
+        screen(
+            json!({ "start": now, "end": now + 3600 }),
+            json!([]),
+            note("ok"),
+        ),
+    )
+    .await;
+    assert!(
+        err.contains("window: window must not end in the future"),
+        "{err}"
+    );
+
+    let err = errors(
+        &app,
+        screen(
+            json!({ "start": now - 10, "end": now }),
+            json!([]),
+            note("ok"),
+        ),
+    )
+    .await;
+    assert!(err.contains("window: window must span"), "{err}");
+
+    let w = json!({ "start": now - 3600, "end": now - 600 });
+    let err = errors(
+        &app,
+        screen(
+            w.clone(),
+            json!([
+                { "at": now - 60, "label": "late" },
+                { "at": now - 1800, "until": now - 1900, "label": "backwards" }
+            ]),
+            json!({ "type": "grid", "children": [
+                note("   "),
+                { "type": "events", "title": "e", "sources": ["cron"] }
+            ] }),
+        ),
+    )
+    .await;
+    for want in [
+        "marks[0]: at",
+        "outside the screen's time",
+        "marks[1]: until must come after at",
+        "root.children[0]: a note needs text",
+        "root.children[1]: unknown source 'cron'",
+    ] {
+        assert!(err.contains(want), "missing {want:?} in:\n{err}");
+    }
+}
