@@ -1074,6 +1074,74 @@ async fn dbbench_rollup() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One baseline refit over the retained 5-minute tier: the hourly work behind
+/// `GET /metrics/baseline`. Cold and then warm, since the first read pulls the
+/// pages in, and the fit per series, since a host pays it once per volume.
+///
+/// Seeds only the 5-minute rows the refit reads, a month of them, rather than
+/// the whole retained history: nothing else is on its path.
+#[tokio::test]
+#[ignore]
+async fn dbbench_baseline() {
+    let (app, dir) = app_on_disk("baseline").await;
+    let ticks = (2_592_000 / 300 / bench_div()).max(1);
+    let base = chrono::Utc::now().timestamp() / 300 * 300 - ticks * 300;
+    let cte = format!(
+        "WITH RECURSIVE t(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM t WHERE n < {ticks} - 1)"
+    );
+    let mounts = MOUNTS
+        .iter()
+        .map(|m| format!("SELECT '{m}' AS k"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    for sql in [
+        format!(
+            "{cte} INSERT OR IGNORE INTO metrics_cpu
+               (resolution, timestamp, usage_percent, load_1m, load_5m, load_15m)
+             SELECT '5m', {base} + n*300, 20.0 + (n % 40), 1.0 + (n % 7) * 0.1, 1.1, 1.2 FROM t"
+        ),
+        format!(
+            "{cte} INSERT OR IGNORE INTO metrics_disk
+               (resolution, timestamp, mount_point, total_bytes, used_bytes, available_bytes,
+                read_bytes_per_sec, write_bytes_per_sec)
+             SELECT '5m', {base} + n*300, m.k, 500000000000, 250000000000, 250000000000,
+                    1000 + (n % 97) * 100, 2000 + (n % 89) * 100
+             FROM t CROSS JOIN ({mounts}) m"
+        ),
+        format!(
+            "{cte} INSERT OR IGNORE INTO metrics_network_total
+               (resolution, timestamp, rx_bytes_per_sec, tx_bytes_per_sec,
+                rx_packets_per_sec, tx_packets_per_sec, errors_in_per_sec, errors_out_per_sec)
+             SELECT '5m', {base} + n*300, 100000 + (n % 1000), 50000 + (n % 300), 200, 100, 0, 0
+             FROM t"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&app.state.db)
+            .await
+            .expect("seed 5m tier");
+    }
+
+    for pass in ["cold", "warm"] {
+        let r = crate::services::baseline::run_once(&app.state)
+            .await
+            .expect("refit");
+        report(
+            &format!("baseline.{pass}.read"),
+            micros(r.read) / 1000,
+            "ms",
+        );
+        report(&format!("baseline.{pass}.fit"), micros(r.fit) / 1000, "ms");
+        report(
+            &format!("baseline.{pass}.fit_per_series"),
+            micros(r.fit) / r.series.max(1) as u128,
+            "µs",
+        );
+        report(&format!("baseline.{pass}.series"), r.series, "");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Per-row INSERT loop against one multi-row VALUES, for the tick sizes the
 /// repositories actually use. Both arms in one run, alternating, because the
 /// difference is a property of the technique and has to be separated from

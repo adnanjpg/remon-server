@@ -44,7 +44,7 @@ const MIN_POINTS: usize = 4;
 /// evenly.
 const MAX_POINTS: usize = 500;
 
-fn median_sorted(v: &[f64]) -> f64 {
+pub(crate) fn median_sorted(v: &[f64]) -> f64 {
     let n = v.len();
     if n == 0 {
         return 0.0;

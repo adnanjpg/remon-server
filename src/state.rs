@@ -95,6 +95,10 @@ pub struct AppState {
 
     pub effective_config: Arc<RwLock<EffectiveConfig>>,
 
+    /// Learned normal range per host series, refitted hourly by
+    /// `services::baseline` and read by `GET /metrics/baseline`.
+    pub baselines: RwLock<crate::services::baseline::Store>,
+
     pub collector_stats_interval_ms: Arc<AtomicU64>,
     /// Cache TTL for on-demand process snapshots (mirrors `collector_processes_interval_ms` DB column).
     pub processes_cache_ttl_ms: Arc<AtomicU64>,
@@ -227,6 +231,7 @@ impl AppState {
             incident_enrichment: Arc::new(tokio::sync::Semaphore::new(2)),
             incident_episodes: Arc::new(RwLock::new(std::collections::HashMap::new())),
             effective_config: Arc::new(RwLock::new(effective_config)),
+            baselines: RwLock::new(Default::default()),
             collector_stats_interval_ms: Arc::new(AtomicU64::new(collector_stats_interval_ms)),
             processes_cache_ttl_ms: Arc::new(AtomicU64::new(processes_cache_ttl_ms)),
             collector_docker_interval_ms: Arc::new(AtomicU64::new(collector_docker_interval_ms)),

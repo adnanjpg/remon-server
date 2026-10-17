@@ -16,6 +16,7 @@ mod alerts_api;
 mod assistant_api;
 mod assistant_tools;
 mod auth_flow;
+mod baseline_api;
 mod chart;
 mod config_api;
 mod dbbench;

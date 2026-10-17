@@ -329,6 +329,54 @@ pub struct DiskForecastResponse {
     pub mounts: Vec<DiskForecastMount>,
 }
 
+// ===== Baselines =====
+
+#[derive(Debug, Deserialize)]
+pub struct BaselineQuery {
+    pub namespace: String,
+    pub field: String,
+    /// Required for `disk`, whose baselines are learned per volume.
+    pub mount_point: Option<String>,
+    /// Relative window ending now. Mutually exclusive with `start`/`end`.
+    /// Default `24h`, at most `31d`.
+    pub span: Option<String>,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+}
+
+/// The expected range over `[ts, ts + step_seconds)`.
+#[derive(Debug, Serialize)]
+pub struct BaselinePoint {
+    pub ts: i64,
+    pub median: f64,
+    pub low: f64,
+    pub high: f64,
+}
+
+/// What is normal for one host series, across the requested window. Too
+/// little history is an answer, not an error: `learning`, no points, and
+/// when to expect them.
+#[derive(Debug, Serialize)]
+pub struct BaselineResponse {
+    pub namespace: String,
+    pub field: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount_point: Option<String>,
+    pub start: i64,
+    pub end: i64,
+    /// `daily` | `recent` | `learning`.
+    pub level: &'static str,
+    /// 5-minute buckets the profile was fitted from.
+    pub samples: usize,
+    /// When the next level is expected. Absent at `daily`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_at: Option<i64>,
+    /// When the profiles were last refitted; null until the first refit.
+    pub fitted_at: Option<i64>,
+    pub step_seconds: i64,
+    pub points: Vec<BaselinePoint>,
+}
+
 // ===== Docker containers =====
 
 #[derive(Debug, Serialize)]

@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use crate::error::{AppError, AppResult};
 use crate::routes::dtos::metrics::{
-    BatchMetricsQuery, BatchMetricsResponse, BatchSeries, ComponentPoint,
-    ComponentsHistoryResponse, CpuCorePoint, CpuCoresHistoryResponse, CpuHistoryResponse, CpuPoint,
-    DiskForecastMount, DiskForecastResponse, DiskHistoryResponse, DiskPoint, DockerHistoryResponse,
-    DockerPoint, MemoryHistoryResponse, MemoryPoint, MetricsRangeQuery, NetworkHistoryResponse,
-    NetworkPoint, NetworkUsageInterface, NetworkUsageResponse, PressureHistoryResponse,
-    PressurePoint,
+    BaselinePoint, BaselineQuery, BaselineResponse, BatchMetricsQuery, BatchMetricsResponse,
+    BatchSeries, ComponentPoint, ComponentsHistoryResponse, CpuCorePoint, CpuCoresHistoryResponse,
+    CpuHistoryResponse, CpuPoint, DiskForecastMount, DiskForecastResponse, DiskHistoryResponse,
+    DiskPoint, DockerHistoryResponse, DockerPoint, MemoryHistoryResponse, MemoryPoint,
+    MetricsRangeQuery, NetworkHistoryResponse, NetworkPoint, NetworkUsageInterface,
+    NetworkUsageResponse, PressureHistoryResponse, PressurePoint,
 };
 use crate::routes::extractors::{Claims, ValidatedQuery};
 use crate::routes::window;
+use crate::services::baseline;
 use crate::services::forecast;
 use crate::services::system as system_svc;
 use crate::state::AppState;
@@ -425,6 +426,83 @@ pub async fn disk_forecast(
         resolution,
         horizon_days,
         mounts,
+    }))
+}
+
+/// Default window for a baseline, and the widest one drawn. The band repeats
+/// daily, so a month of it says nothing a week does not.
+const BASELINE_DEFAULT_SPAN_SECS: i64 = 86_400;
+const BASELINE_MAX_SPAN_SECS: i64 = 31 * 86_400;
+
+/// GET /metrics/baseline — the learned normal range of one host series, for a
+/// chart to shade behind the line. Read from the profiles the hourly refit
+/// keeps in memory, never computed per request; see `services::baseline`.
+pub async fn baseline(
+    _claims: Claims,
+    State(state): State<Arc<AppState>>,
+    ValidatedQuery(q): ValidatedQuery<BaselineQuery>,
+) -> AppResult<Json<BaselineResponse>> {
+    let series = baseline::series(&q.namespace, &q.field).map_err(AppError::BadRequest)?;
+    match (series.key, q.mount_point.as_deref()) {
+        (Some(key), None) => {
+            return Err(AppError::BadRequest(format!(
+                "{}.{} is learned per volume; pass {key}",
+                series.namespace, series.field
+            )));
+        }
+        (None, Some(_)) => {
+            return Err(AppError::BadRequest(format!(
+                "'{}' has no mount_point",
+                series.namespace
+            )));
+        }
+        _ => {}
+    }
+    let (start, end) = window::resolve(
+        q.span.as_deref(),
+        q.start,
+        q.end,
+        BASELINE_DEFAULT_SPAN_SECS,
+    )?;
+    if end - start > BASELINE_MAX_SPAN_SECS {
+        return Err(AppError::BadRequest(
+            "a baseline window is at most 31 days".into(),
+        ));
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    let store = state.baselines.read().await;
+    let unseen;
+    let profile = match store.get(series, q.mount_point.as_deref()) {
+        Some(p) => p,
+        None => {
+            unseen = baseline::Profile::unseen(now);
+            &unseen
+        }
+    };
+    let step = baseline::step_for(end - start);
+    let points = baseline::points(profile, start, end, step, baseline::local_slot)
+        .into_iter()
+        .map(|p| BaselinePoint {
+            ts: p.ts,
+            median: p.band.median,
+            low: p.band.low,
+            high: p.band.high,
+        })
+        .collect();
+
+    Ok(Json(BaselineResponse {
+        namespace: series.namespace.to_string(),
+        field: series.field.to_string(),
+        mount_point: q.mount_point,
+        start,
+        end,
+        level: profile.level.as_str(),
+        samples: profile.samples,
+        ready_at: profile.ready_at,
+        fitted_at: store.fitted_at,
+        step_seconds: step,
+        points,
     }))
 }
 

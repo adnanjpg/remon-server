@@ -447,6 +447,7 @@ async fn run(
     collectors::smart::spawn(app_state.clone(), config.smart.clone());
 
     services::rollup::spawn(app_state.clone());
+    services::baseline::spawn(app_state.clone());
     services::retention::spawn(app_state.clone());
     services::backup::spawn(app_state.clone(), config.backup.clone(), db_path.clone());
     services::alerts::spawn(app_state.clone());
