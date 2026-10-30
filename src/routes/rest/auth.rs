@@ -95,8 +95,7 @@ pub async fn refresh(
 /// POST /auth/logout — revoke the current access token's session.
 ///
 /// Only this access token's jti is invalidated; the refresh token (if still
-/// in the client's possession) keeps working until used or expired. Use
-/// device-wide revocation here if a "log out everywhere" flow is added.
+/// in the client's possession) keeps working until used or expired.
 pub async fn logout(State(state): State<Arc<AppState>>, claims: Claims) -> AppResult<StatusCode> {
     let device_repo = DeviceRepository::new(state.db.clone());
     device_repo.delete_session(&claims.jti).await?;

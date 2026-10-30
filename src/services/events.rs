@@ -399,8 +399,7 @@ fn classify_startup(
 /// Spawn the periodic host system-event sweep: OOM kills, process crashes,
 /// and disk / filesystem errors, turned into host events. Linux reads the
 /// kernel journal (`journalctl -k`); Windows reads the System + Application
-/// event logs (`Get-WinEvent`). No-op elsewhere — macOS `log show` parsing is
-/// a future addition.
+/// event logs (`Get-WinEvent`). No-op elsewhere.
 pub fn spawn_system_event_sweep(state: Arc<AppState>) {
     #[cfg(any(target_os = "linux", windows))]
     crate::supervision::supervise(

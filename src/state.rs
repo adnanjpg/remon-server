@@ -109,9 +109,8 @@ pub struct AppState {
     /// `collector_smart_interval_ms` DB column). Re-read each tick.
     pub collector_smart_interval_ms: Arc<AtomicU64>,
 
-    /// Master kill-switch for the WS Docker exec endpoint. Loaded from
-    /// `docker.exec_enabled` at boot; `Arc<AtomicBool>` so a future
-    /// PATCH /config can flip it at runtime without a restart.
+    /// Master kill-switch for the WS Docker exec endpoint, loaded from
+    /// `docker.exec_enabled` at boot.
     #[cfg(feature = "docker")]
     pub docker_exec_enabled: Arc<AtomicBool>,
 

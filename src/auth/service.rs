@@ -12,8 +12,7 @@ use crate::config::AuthConfig;
 ///
 /// - Locks the algorithm to HS256 (refuses the `alg=none` confusion attack).
 /// - Requires `exp`, `sub`, and `iat` claims to be present.
-/// - Audience validation is left off because we don't issue an `aud` claim yet;
-///   if/when we add one, set `validate_aud = true` and `set_audience` here.
+/// - Audience validation is off: no `aud` claim is issued.
 fn strict_validation() -> Validation {
     let mut v = Validation::new(Algorithm::HS256);
     v.validate_exp = true;

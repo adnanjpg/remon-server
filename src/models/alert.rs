@@ -13,9 +13,7 @@ use serde::{Deserialize, Serialize};
 /// Two-tier severity. `warn` and `crit` are the only legal values; the
 /// `info` tier (a label-only "FYI" rule) is intentionally not included
 /// — every fire fans out to FCM, so the meaningful split is "needs
-/// attention" vs "needs immediate attention". A future `info` tier
-/// would require a notification opt-out flag and is best-deferred until
-/// there's a concrete request for it.
+/// attention" vs "needs immediate attention".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AlertSeverity {
