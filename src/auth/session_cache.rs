@@ -15,15 +15,19 @@
 //!   rotation and device revocation clear the whole map (device deletes
 //!   cascade to `sessions` inside SQLite, so there is no per-jti signal to
 //!   hook — and the map is a handful of entries, wholesale is fine).
+//! - Each entry also holds the device's role, so a role change clears the
+//!   map the same way a revocation does.
 //! - Entries lapse after [`TTL`] regardless, so a write path that forgets
-//!   to evict stretches revocation by at most TTL, never by the full
-//!   access-token lifetime.
+//!   to evict stretches revocation, or an old role, by at most TTL, never by
+//!   the full access-token lifetime.
 //! - Token expiry needs no handling here: JWT `exp` is verified before the
 //!   cache is consulted, and only `typ == "access"` tokens reach it.
 
 use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
+
+use crate::auth::policy::Role;
 
 /// Upper bound on revocation staleness should an eviction path be missed.
 const TTL: Duration = Duration::from_secs(60);
@@ -35,10 +39,10 @@ const PRUNE_LEN: usize = 128;
 
 pub struct SessionCache {
     ttl: Duration,
-    /// jti → time it was last confirmed against the DB. Guarded by a std
-    /// (not tokio) lock: the critical sections are pure map operations and
-    /// never held across an await.
-    entries: RwLock<HashMap<String, Instant>>,
+    /// jti → when it was last confirmed against the DB, and its device's
+    /// role then. Guarded by a std (not tokio) lock: the critical sections
+    /// are pure map operations and never held across an await.
+    entries: RwLock<HashMap<String, (Instant, Role)>>,
 }
 
 impl SessionCache {
@@ -53,23 +57,25 @@ impl SessionCache {
         }
     }
 
-    /// True if `jti` was confirmed against the DB less than TTL ago.
-    pub fn check(&self, jti: &str) -> bool {
+    /// The device role for `jti`, if it was confirmed against the DB less
+    /// than TTL ago.
+    pub fn check(&self, jti: &str) -> Option<Role> {
         self.entries
             .read()
             .expect("session cache lock poisoned")
             .get(jti)
-            .is_some_and(|confirmed| confirmed.elapsed() < self.ttl)
+            .filter(|(confirmed, _)| confirmed.elapsed() < self.ttl)
+            .map(|(_, role)| *role)
     }
 
-    /// Record a DB-confirmed jti.
-    pub fn insert(&self, jti: &str) {
+    /// Record a DB-confirmed jti and its device's role.
+    pub fn insert(&self, jti: &str, role: Role) {
         let mut entries = self.entries.write().expect("session cache lock poisoned");
         if entries.len() >= PRUNE_LEN {
             let ttl = self.ttl;
-            entries.retain(|_, confirmed| confirmed.elapsed() < ttl);
+            entries.retain(|_, (confirmed, _)| confirmed.elapsed() < ttl);
         }
-        entries.insert(jti.to_string(), Instant::now());
+        entries.insert(jti.to_string(), (Instant::now(), role));
     }
 
     /// Drop a single jti (logout).
@@ -80,7 +86,7 @@ impl SessionCache {
             .remove(jti);
     }
 
-    /// Drop everything (refresh rotation, device revocation).
+    /// Drop everything (refresh rotation, device revocation, role change).
     pub fn clear(&self) {
         self.entries
             .write()
@@ -96,46 +102,53 @@ mod tests {
     #[test]
     fn miss_until_inserted_then_hit() {
         let cache = SessionCache::new();
-        assert!(!cache.check("a"));
-        cache.insert("a");
-        assert!(cache.check("a"));
-        assert!(!cache.check("b"));
+        assert!(cache.check("a").is_none());
+        cache.insert("a", Role::Viewer);
+        assert!(cache.check("a").is_some());
+        assert!(cache.check("b").is_none());
+    }
+
+    #[test]
+    fn a_hit_returns_the_role_it_was_confirmed_with() {
+        let cache = SessionCache::new();
+        cache.insert("a", Role::Operator);
+        assert_eq!(cache.check("a"), Some(Role::Operator));
     }
 
     #[test]
     fn entries_lapse_after_ttl() {
         let cache = SessionCache::with_ttl(Duration::ZERO);
-        cache.insert("a");
-        assert!(!cache.check("a"));
+        cache.insert("a", Role::Viewer);
+        assert!(cache.check("a").is_none());
     }
 
     #[test]
     fn evict_drops_only_the_given_jti() {
         let cache = SessionCache::new();
-        cache.insert("a");
-        cache.insert("b");
+        cache.insert("a", Role::Viewer);
+        cache.insert("b", Role::Viewer);
         cache.evict("a");
-        assert!(!cache.check("a"));
-        assert!(cache.check("b"));
+        assert!(cache.check("a").is_none());
+        assert!(cache.check("b").is_some());
     }
 
     #[test]
     fn clear_drops_everything() {
         let cache = SessionCache::new();
-        cache.insert("a");
-        cache.insert("b");
+        cache.insert("a", Role::Viewer);
+        cache.insert("b", Role::Viewer);
         cache.clear();
-        assert!(!cache.check("a"));
-        assert!(!cache.check("b"));
+        assert!(cache.check("a").is_none());
+        assert!(cache.check("b").is_none());
     }
 
     #[test]
     fn insert_prunes_lapsed_entries_past_threshold() {
         let cache = SessionCache::with_ttl(Duration::ZERO);
         for i in 0..PRUNE_LEN {
-            cache.insert(&format!("jti-{i}"));
+            cache.insert(&format!("jti-{i}"), Role::Viewer);
         }
-        cache.insert("fresh");
+        cache.insert("fresh", Role::Viewer);
         let len = cache.entries.read().unwrap().len();
         assert_eq!(len, 1, "stale entries should have been pruned on insert");
     }

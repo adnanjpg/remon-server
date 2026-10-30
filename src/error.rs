@@ -30,6 +30,10 @@ pub enum AppError {
     #[error("Pairing code expired or invalid")]
     PairingExpired,
 
+    /// The device is authenticated but its role is below the route's.
+    #[error("Needs the {0} role")]
+    RoleRequired(crate::auth::policy::Role),
+
     // ===== Resource =====
     #[error("{0} not found")]
     NotFound(String),
@@ -90,6 +94,9 @@ struct ErrorResponse {
 struct ErrorBody {
     code: &'static str,
     message: String,
+    /// Set on `ROLE_REQUIRED`, so a client can say who could do this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required_role: Option<crate::auth::policy::Role>,
 }
 
 impl IntoResponse for AppError {
@@ -153,6 +160,7 @@ impl IntoResponse for AppError {
             // 403 Forbidden — caller authenticated but lacks privilege
             // (e.g. systemd service management without root / PolicyKit).
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg.clone()),
+            AppError::RoleRequired(_) => (StatusCode::FORBIDDEN, "ROLE_REQUIRED", self.to_string()),
 
             // 501 Not Implemented — operation cannot run on this platform
             // (e.g. systemd timers on Windows, journalctl logs on macOS).
@@ -200,10 +208,15 @@ impl IntoResponse for AppError {
             }
         };
 
+        let required_role = match &self {
+            AppError::RoleRequired(role) => Some(*role),
+            _ => None,
+        };
         let body = ErrorResponse {
             error: ErrorBody {
                 code,
                 message: public_message,
+                required_role,
             },
         };
 

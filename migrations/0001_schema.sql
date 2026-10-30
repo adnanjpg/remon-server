@@ -35,7 +35,11 @@ CREATE TABLE devices (
     last_ip           TEXT,
     last_seen         INTEGER NOT NULL DEFAULT (unixepoch()),
     created_at        INTEGER NOT NULL DEFAULT (unixepoch()),
-    is_active         INTEGER NOT NULL DEFAULT 1
+    is_active         INTEGER NOT NULL DEFAULT 1,
+    -- What the device may do; see src/auth/policy.rs. Chosen by whoever
+    -- opened the pairing window, never by the device that joins.
+    role              TEXT    NOT NULL DEFAULT 'viewer'
+                        CHECK (role IN ('viewer', 'operator', 'admin'))
 );
 
 CREATE TABLE sessions (

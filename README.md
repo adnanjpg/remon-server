@@ -18,7 +18,7 @@ Server component of Remon — a self-hosted system monitoring platform. Exposes 
 - **Custom probes** — shell scripts with inline YAML header; drop into `probes/`, hot-reload via `POST /probes/reload`
 - **Heartbeat checks** — push-model dead-man's switches for cron jobs and external services: `curl` a capability URL on schedule, alert when it goes quiet (`heartbeat.up < 1`); pause windows for planned downtime, service-announced via the same URL
 - **Outbound dead-man** — `[liveness]` pings an external push monitor on a schedule, so remon's *own* outage is reported by something that outlives it
-- **Device pairing** — 8-digit code, Argon2-hashed token, JWT access+refresh with JTI revocation
+- **Device pairing** — 8-digit code, Argon2-hashed token, JWT access+refresh with JTI revocation, and a viewer / operator / admin role per device
 
 ## Install
 
@@ -105,6 +105,33 @@ format = "json"
 allow_any_origin = false
 allowed_origins = ["https://your-frontend.com"]
 ```
+
+## Access
+
+A client pairs with a code the server prints, then logs in with the
+credential it gets back. Each paired device has a role:
+
+| role | may |
+|---|---|
+| `viewer` | see metrics, alerts, events and inventories; no logs, nothing that changes the host |
+| `operator` | also read logs and act on the host as it is now: restart a service, kill a process, silence an alert, confirm an action, ask the assistant |
+| `admin` | also pair and manage devices, edit alert rules, actions, heartbeats, channels and config, exec into containers, restart or shut down the server |
+
+```sh
+remon-server pair                  # a code for an admin device
+remon-server pair --role viewer    # a wall display, a teammate
+```
+
+An admin device can open a window as well (`POST /auth/pair/open` with
+`{"role": "operator"}`) and change a device's role later
+(`PATCH /me/sessions/{id}` with `{"role": "viewer"}`), which applies from
+that device's next request. Whoever opens the window picks the role; the
+device that joins never does. The last admin cannot be demoted or removed,
+and if every admin device is lost, `remon-server pair` on the host makes a
+new one. `GET /me` tells a client its own role.
+
+The route-by-route table is `src/auth/policy.rs`. A route missing from it
+answers 403 to every role.
 
 ## Diagnostics
 
@@ -246,4 +273,4 @@ Removes all `/docker/*` endpoints and the bollard dependency.
 
 ## API Reference
 
-The route table in `src/routes/{rest,sse,ws}/mod.rs` is the authoritative endpoint list; request/response shapes live in `src/routes/dtos/` and behaviour notes in the handler doc comments. Bootstrap flow: `remon-server pair` on the host (or `POST /auth/pair/open` from a paired device) gives the 8-digit code → `POST /auth/pair/complete` → `POST /auth/login`.
+The route table in `src/routes/{rest,sse,ws}/mod.rs` is the authoritative endpoint list; request/response shapes live in `src/routes/dtos/` and behaviour notes in the handler doc comments. Bootstrap flow: `remon-server pair [--role …]` on the host (or `POST /auth/pair/open` from an admin device) gives the 8-digit code → `POST /auth/pair/complete` → `POST /auth/login`.

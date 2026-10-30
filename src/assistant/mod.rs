@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Instant;
 
+use crate::auth::policy::Role;
 use crate::config::AssistantConfig;
 use crate::state::AppState;
 
@@ -273,13 +274,15 @@ pub struct Assistant {
     http: Client,
     cfg: AssistantConfig,
     state: Arc<AppState>,
+    /// The asking device's role, which decides the propose tools offered.
+    role: Role,
 }
 
 impl Assistant {
     /// Build an assistant, or fail if the feature is not usable yet. The two
     /// gates (disabled, missing key) surface as errors so the handler can turn
     /// them into a clear client message instead of a silent no-op.
-    pub fn new(cfg: AssistantConfig, state: Arc<AppState>) -> Result<Self> {
+    pub fn new(cfg: AssistantConfig, state: Arc<AppState>, role: Role) -> Result<Self> {
         if !cfg.enabled {
             bail!("assistant is disabled in config ([assistant] enabled = false)");
         }
@@ -290,7 +293,12 @@ impl Assistant {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .context("build assistant http client")?;
-        Ok(Self { http, cfg, state })
+        Ok(Self {
+            http,
+            cfg,
+            state,
+            role,
+        })
     }
 
     /// Run the tool-use loop for one operator question. Returns the model's
@@ -481,7 +489,7 @@ impl Assistant {
         if anthropic::is_native(base) {
             let url = format!("{base}/messages");
             let tools = if with_tools {
-                tools::definitions(&self.state)
+                tools::definitions(&self.state, self.role)
             } else {
                 json!([])
             };
@@ -536,7 +544,7 @@ impl Assistant {
             "messages": messages,
         });
         if with_tools {
-            body["tools"] = tools::definitions(&self.state);
+            body["tools"] = tools::definitions(&self.state, self.role);
         }
         let payload = self
             .send_with_retry(|| {

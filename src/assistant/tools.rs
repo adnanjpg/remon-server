@@ -11,6 +11,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::{ProposedAction, ProposedScreen, screens};
+use crate::auth::policy::{self, Role};
 use crate::models::process::ProcessState;
 use crate::platform::services::{ServiceFilter, ServiceState};
 use crate::services::alerting::expression::{self, MetricRef};
@@ -27,10 +28,34 @@ use crate::storage::repositories::{AlertRepository, LogRepository};
 const LOG_LOOKBACK_SECS: i64 = 86_400;
 const LOG_RETENTION_SECS: i64 = 2_592_000;
 
+/// The route each propose tool's confirm card calls. Start, stop and restart
+/// need the same role, so one verb stands for the rest.
+pub(crate) const PROPOSAL_ROUTES: &[(&str, &str, &str)] = &[
+    ("propose_alert_rule", "POST", "/alerts"),
+    ("propose_silence_alert", "POST", "/alerts/{id}/silence"),
+    ("propose_service_action", "POST", "/services/{name}/restart"),
+    ("propose_kill_process", "DELETE", "/processes/{pid}"),
+    (
+        "propose_container_action",
+        "POST",
+        "/docker/containers/{id}/restart",
+    ),
+];
+
+/// Whether a caller of `role` could confirm what tool `name` drafts. Tools
+/// that draft nothing always pass.
+fn confirmable(name: &str, role: Role) -> bool {
+    PROPOSAL_ROUTES
+        .iter()
+        .find(|(tool, _, _)| *tool == name)
+        .is_none_or(|(_, method, pattern)| policy::allows(role, method, pattern))
+}
+
 /// OpenAI-format `tools` array advertised to the model on every turn. Built at
 /// call time so the Docker tool (compile-gated) and the Prometheus tool
-/// (config-gated) appear only when actually available.
-pub fn definitions(state: &AppState) -> Value {
+/// (config-gated) appear only when actually available, and so a propose tool
+/// is left out for a caller whose role could not confirm its card.
+pub fn definitions(state: &AppState, role: Role) -> Value {
     let mut tools = vec![
         json!({
             "type": "function",
@@ -495,6 +520,7 @@ operator to confirm.",
 
     tools.push(screens::definition());
 
+    tools.retain(|tool| confirmable(tool["function"]["name"].as_str().unwrap_or(""), role));
     Value::Array(tools)
 }
 

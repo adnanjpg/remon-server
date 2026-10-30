@@ -116,7 +116,7 @@ fn validate(state: &AppState, req: AskRequest) -> Result<AskParams, AppError> {
 
 /// POST /assistant — ask a plain-language question about this host.
 pub async fn ask(
-    _claims: Claims,
+    claims: Claims,
     State(state): State<Arc<AppState>>,
     Json(req): Json<AskRequest>,
 ) -> AppResult<Json<AskResponse>> {
@@ -124,7 +124,7 @@ pub async fn ask(
 
     // A disabled or key-less assistant is a 503 with a client-safe hint, not a
     // 500 — the operator can act on it.
-    let assistant = Assistant::new(state.assistant_config.clone(), state.clone())
+    let assistant = Assistant::new(state.assistant_config.clone(), state.clone(), claims.role)
         .map_err(|e| AppError::ServiceUnavailable(e.to_string()))?;
 
     let outcome = assistant.ask(params).await.map_err(|e| {
@@ -159,12 +159,12 @@ pub async fn ask(
 /// "can't start" from "died mid-answer". A closed connection aborts the loop
 /// on its next frame, and a server shutdown ends the stream immediately.
 pub async fn ask_stream(
-    _claims: Claims,
+    claims: Claims,
     State(state): State<Arc<AppState>>,
     Json(req): Json<AskRequest>,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let params = validate(&state, req)?;
-    let assistant = Assistant::new(state.assistant_config.clone(), state.clone())
+    let assistant = Assistant::new(state.assistant_config.clone(), state.clone(), claims.role)
         .map_err(|e| AppError::ServiceUnavailable(e.to_string()))?;
 
     let (tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(256);

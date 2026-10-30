@@ -90,7 +90,9 @@ pub fn create_assistant_routes() -> Router<Arc<AppState>> {
 
 /// Build the REST router. Public routes are merged with protected routes; the
 /// latter run through `auth_middleware` (which needs `AppState` for the
-/// session/jti revocation check, hence the explicit `state` argument).
+/// session/jti revocation check, hence the explicit `state` argument). Each
+/// protected route also needs a rule in `auth::policy::RULES`, or every
+/// caller is refused.
 pub fn create_routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
     // Per-IP rate limit on unauthenticated auth endpoints. Replenishes one
     // token every 12 seconds with a burst of 5 — i.e. a single IP can fire
@@ -162,12 +164,13 @@ pub fn create_routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/pair/open", post(pairing::open_pairing))
         // Self (calling device) endpoints
+        .route("/me", get(me::get_me).delete(me::delete_me))
         .route("/me/fcm-token", axum::routing::patch(me::update_fcm_token))
-        // Session/device management — list/rename/revoke any paired device.
+        // Device management: list, rename, change role, revoke.
         .route("/me/sessions", get(me::list_sessions))
         .route(
             "/me/sessions/{id}",
-            axum::routing::patch(me::rename_session).delete(me::revoke_session),
+            axum::routing::patch(me::update_session).delete(me::revoke_session),
         )
         // Web Push: per-browser subscription register.
         .route(

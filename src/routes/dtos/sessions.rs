@@ -1,10 +1,20 @@
-//! Session/device management DTOs. Backs the multi-device view in the
-//! web client's settings page — operators can see every browser/app
-//! paired to this server, rename them, and revoke access.
+//! Device DTOs: the calling device's own view (`/me`), and the admin's
+//! view of every browser and app paired to this server, which backs the
+//! session card on the web client's settings page.
 
 use serde::{Deserialize, Serialize};
 
+use crate::auth::policy::Role;
 use crate::models::auth::Device;
+
+/// `GET /me`: who the caller is and what it may do, so a client can hide
+/// what its role cannot reach.
+#[derive(Debug, Serialize)]
+pub struct MeResponse {
+    pub device_id: String,
+    pub name: String,
+    pub role: Role,
+}
 
 /// One paired device, augmented with two pieces of context the client
 /// needs to render the row meaningfully:
@@ -25,7 +35,11 @@ pub struct ListSessionsResponse {
     pub sessions: Vec<SessionInfo>,
 }
 
+/// `PATCH /me/sessions/{id}`: rename a device, change its role, or both.
 #[derive(Debug, Deserialize)]
-pub struct RenameSessionRequest {
-    pub name: String,
+pub struct UpdateSessionRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<Role>,
 }

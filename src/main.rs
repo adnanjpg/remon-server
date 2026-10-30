@@ -62,7 +62,7 @@ async fn main() -> std::process::ExitCode {
             };
         }
         cli::Command::ConfigCheck => return config_check(),
-        cli::Command::Pair => return pair().await,
+        cli::Command::Pair { role } => return pair(role).await,
         cli::Command::Backup => return backup().await,
         cli::Command::Run => {}
     }
@@ -218,12 +218,12 @@ async fn backup() -> std::process::ExitCode {
 }
 
 /// `pair` — open a pairing window in the server's database and print the code.
-async fn pair() -> std::process::ExitCode {
+async fn pair(role: auth::policy::Role) -> std::process::ExitCode {
     let (cfg, _, db) = match open_server_db().await {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let window = match auth::pairing::open(db.pool(), cfg.auth.pairing_code_ttl_secs).await {
+    let window = match auth::pairing::open(db.pool(), cfg.auth.pairing_code_ttl_secs, role).await {
         Ok(w) => w,
         Err(e) => {
             eprintln!("cannot open a pairing window: {e}");
@@ -235,7 +235,7 @@ async fn pair() -> std::process::ExitCode {
             source: "operator",
             kind: "pairing_opened",
             severity: "info",
-            message: "Pairing window opened from the host".to_string(),
+            message: format!("Pairing window opened from the host (role: {role})"),
             ..Default::default()
         })
         .await;

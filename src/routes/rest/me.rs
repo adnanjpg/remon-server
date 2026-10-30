@@ -1,6 +1,7 @@
 //! Endpoints scoped to the *calling device* (the one whose access token is
-//! in the Authorization header). Also covers cross-device ops the calling
-//! device can perform on its peers (rename / revoke).
+//! in the Authorization header), plus device management across the server,
+//! which [`crate::auth::policy`] keeps to admins: list, rename, change role,
+//! revoke.
 
 use axum::{
     Json,
@@ -11,11 +12,59 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::error::AppResult;
-use crate::routes::dtos::sessions::{ListSessionsResponse, RenameSessionRequest, SessionInfo};
+use crate::error::{AppError, AppResult};
+use crate::routes::dtos::sessions::{
+    ListSessionsResponse, MeResponse, SessionInfo, UpdateSessionRequest,
+};
 use crate::routes::extractors::Claims;
 use crate::state::AppState;
 use crate::storage::repositories::DeviceRepository;
+
+/// GET /me — the calling device and its role.
+pub async fn get_me(
+    claims: Claims,
+    State(state): State<Arc<AppState>>,
+) -> AppResult<Json<MeResponse>> {
+    let device = DeviceRepository::new(state.db.clone())
+        .get_by_id(&claims.device_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Device".into()))?;
+    Ok(Json(MeResponse {
+        device_id: device.id,
+        name: device.name,
+        role: device.role,
+    }))
+}
+
+/// DELETE /me — the calling device unpairs itself. Its credentials and every
+/// session stop working. Refused for the last admin, as revoking it is.
+pub async fn delete_me(
+    claims: Claims,
+    State(state): State<Arc<AppState>>,
+) -> AppResult<StatusCode> {
+    let repo = DeviceRepository::new(state.db.clone());
+    let name = repo
+        .get_by_id(&claims.device_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|d| d.name);
+    repo.delete(&claims.device_id).await?;
+    state.session_cache.clear();
+    crate::services::events::record_operator(
+        &state,
+        &claims.device_id,
+        "device_revoked",
+        match &name {
+            Some(n) => format!("Device '{}' unpaired itself", n),
+            None => format!("Device {} unpaired itself", claims.device_id),
+        },
+        Some("device"),
+        Some(claims.device_id.clone()),
+        None,
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateFcmTokenRequest {
@@ -39,7 +88,7 @@ pub async fn update_fcm_token(
 
 /// GET /me/sessions — list every device paired to this server, with the
 /// caller's own device marked. Used by the settings page's session
-/// management card so operators can see (and clean up) browsers, mobile
+/// management card so an admin can see (and clean up) browsers, mobile
 /// apps, etc. that share access to this server.
 pub async fn list_sessions(
     claims: Claims,
@@ -70,23 +119,50 @@ pub async fn list_sessions(
     Ok(Json(ListSessionsResponse { sessions }))
 }
 
-/// PATCH /me/sessions/{id} — rename a paired device. Any authenticated
-/// caller can rename any device on this server (the trust boundary is
-/// the server-wide credential set, not per-device). 204 on success.
-pub async fn rename_session(
-    _claims: Claims,
+/// PATCH /me/sessions/{id} — rename a paired device, change its role, or
+/// both. A role change takes effect on the device's next request; demoting
+/// the last admin is refused with 409. 204 on success.
+pub async fn update_session(
+    claims: Claims,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(req): Json<RenameSessionRequest>,
+    Json(req): Json<UpdateSessionRequest>,
 ) -> AppResult<StatusCode> {
-    let trimmed = req.name.trim();
-    if trimmed.is_empty() {
-        return Err(crate::error::AppError::BadRequest(
-            "name must not be empty".to_string(),
+    let name = match req.name.as_deref().map(str::trim) {
+        Some("") => {
+            return Err(AppError::BadRequest("name must not be empty".to_string()));
+        }
+        other => other,
+    };
+    if name.is_none() && req.role.is_none() {
+        return Err(AppError::BadRequest(
+            "give a name, a role, or both".to_string(),
         ));
     }
+
     let repo = DeviceRepository::new(state.db.clone());
-    repo.update_name(&id, trimmed).await?;
+    // The role first: it is the change that can be refused, and a refusal
+    // should leave the name alone too.
+    if let Some(role) = req.role {
+        let before = repo.get_by_id(&id).await?;
+        repo.set_role(&id, role).await?;
+        // Cached sessions carry the old role.
+        state.session_cache.clear();
+        if let Some(before) = before.filter(|d| d.role != role) {
+            crate::services::events::record_operator(
+                &state,
+                &claims.device_id,
+                "device_role_changed",
+                format!("Device '{}' is now {}", before.name, role),
+                Some("device"),
+                Some(id.clone()),
+                Some(serde_json::json!({ "from": before.role, "to": role })),
+            );
+        }
+    }
+    if let Some(name) = name {
+        repo.update_name(&id, name).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -94,7 +170,7 @@ pub async fn rename_session(
 /// `sessions` table via FK so all live JWTs for that device stop
 /// authenticating immediately. Calling this with the caller's own
 /// `device_id` self-revokes — the next refresh will fail and the
-/// browser bounces back to /unlock.
+/// browser bounces back to /unlock. Refused for the last admin.
 pub async fn revoke_session(
     claims: Claims,
     State(state): State<Arc<AppState>>,

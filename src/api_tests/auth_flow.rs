@@ -3,6 +3,7 @@
 use super::TestApp;
 use axum::http::StatusCode;
 
+use crate::auth::policy::Role;
 use crate::auth::service::AuthService;
 use crate::models::auth::StoredDevice;
 use crate::storage::repositories::DeviceRepository;
@@ -39,7 +40,7 @@ fn complete_body(code: &str) -> Value {
 #[tokio::test]
 async fn wrong_pairing_code_is_rejected() {
     let app = TestApp::spawn().await;
-    crate::auth::pairing::open(&app.state.db, 300)
+    crate::auth::pairing::open(&app.state.db, 300, Role::Admin)
         .await
         .unwrap();
 
@@ -100,9 +101,15 @@ async fn opening_a_window_needs_a_paired_device() {
 
     let token = app.pair_and_login().await;
     let (st, body) = app
-        .request("POST", "/auth/pair/open", Some(&token), None)
+        .request(
+            "POST",
+            "/auth/pair/open",
+            Some(&token),
+            Some(json!({ "role": "operator" })),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["role"], "operator");
     let code = body["pairing_code"].as_str().expect("pairing_code");
     assert_eq!(code.len(), 8);
 
@@ -115,12 +122,14 @@ async fn opening_a_window_needs_a_paired_device() {
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{body}");
+    // The opener's choice, not the joiner's.
+    assert_eq!(body["role"], "operator");
 }
 
 #[tokio::test]
 async fn one_address_cannot_burn_the_window() {
     let app = TestApp::spawn().await;
-    let window = crate::auth::pairing::open(&app.state.db, 300)
+    let window = crate::auth::pairing::open(&app.state.db, 300, Role::Admin)
         .await
         .unwrap();
     let wrong = if window.code == "00000000" {
@@ -162,7 +171,7 @@ async fn one_address_cannot_burn_the_window() {
 #[tokio::test]
 async fn window_closes_after_the_total_cap() {
     let app = TestApp::spawn().await;
-    let window = crate::auth::pairing::open(&app.state.db, 300)
+    let window = crate::auth::pairing::open(&app.state.db, 300, Role::Admin)
         .await
         .unwrap();
     {
@@ -195,7 +204,9 @@ async fn window_closes_after_the_total_cap() {
 #[tokio::test]
 async fn an_expired_window_is_rejected() {
     let app = TestApp::spawn().await;
-    let window = crate::auth::pairing::open(&app.state.db, 0).await.unwrap();
+    let window = crate::auth::pairing::open(&app.state.db, 0, Role::Admin)
+        .await
+        .unwrap();
     let (st, _) = app
         .request(
             "POST",
@@ -250,6 +261,7 @@ async fn login_fixture(app: &TestApp) -> (Value, Value) {
             last_seen: 0,
             created_at: 0,
             is_active: true,
+            role: Role::Admin,
         })
         .await
         .unwrap();

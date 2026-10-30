@@ -13,13 +13,10 @@
 //!   after `IDLE_TIMEOUT`.
 //! - `state.docker_exec_enabled` is a master kill-switch; flipping it to
 //!   false (config) refuses new upgrades with 503.
-//! - This endpoint still has no per-token scope check — every authenticated
-//!   device that lands here can spawn a shell inside any container. That's
-//!   a known gap; the kill-switch above is the workaround until JWT scope
-//!   claims land. Until then the ledger is what is left: every accepted
-//!   session writes a `container_exec` audit row naming the device, the
-//!   container and the argv, so the most privileged operation in the product
-//!   is at least reviewable after the fact.
+//! - Only an admin device reaches this (`auth::policy`): a shell inside any
+//!   container is the most privileged operation in the product. Every
+//!   accepted session also writes a `container_exec` audit row naming the
+//!   device, the container and the argv, so it is reviewable after the fact.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

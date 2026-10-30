@@ -9,6 +9,7 @@
 //! This is the integration tier of the test pyramid; the per-module `#[cfg]`
 //! unit tests cover pure logic (parsing, expressions, filters) underneath.
 
+mod access_api;
 mod actions_api;
 mod alert_resolver;
 mod alert_window;
@@ -207,13 +208,14 @@ impl TestApp {
         // Mirror `build_app`: the assistant lives outside `create_routes`
         // (it gets a longer timeout there), so mount it here too — with the
         // same auth middleware — or the `/assistant` route tests 404. SSE
-        // routes are likewise a separate nest in the real app.
+        // and WebSocket routes are likewise separate nests in the real app.
         let assistant = crate::routes::rest::create_assistant_routes().layer(
             axum::middleware::from_fn_with_state(state.clone(), crate::middleware::auth_middleware),
         );
         let router = crate::routes::rest::create_routes(state.clone())
             .merge(assistant)
             .nest("/sse", crate::routes::sse::create_routes(state.clone()))
+            .nest("/ws", crate::routes::ws::create_routes(state.clone()))
             .with_state(state.clone());
         TestApp { router, state }
     }
@@ -270,10 +272,11 @@ impl TestApp {
     /// single `pair_and_login` per test stays well within budget.
     pub async fn pair_and_login(&self) -> String {
         // What `remon-server pair` does on the host.
-        let code = crate::auth::pairing::open(&self.state.db, 300)
-            .await
-            .expect("open pairing window")
-            .code;
+        let code =
+            crate::auth::pairing::open(&self.state.db, 300, crate::auth::policy::Role::Admin)
+                .await
+                .expect("open pairing window")
+                .code;
 
         let (st, body) = self
             .request(
@@ -309,5 +312,32 @@ impl TestApp {
             .as_str()
             .expect("access_token")
             .to_string()
+    }
+
+    /// Pair a device of `role` and return an access token for it, without
+    /// going through the rate-limited anonymous routes, so a test can hold
+    /// one per role. Returns `(device_id, access_token)`.
+    pub async fn device_with_role(&self, role: crate::auth::policy::Role) -> (String, String) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let repo = crate::storage::repositories::DeviceRepository::new(self.state.db.clone());
+        repo.create(&crate::models::auth::StoredDevice {
+            id: id.clone(),
+            name: format!("{role}-device"),
+            token_hash: crate::auth::service::AuthService::hash_token("unused").unwrap(),
+            last_ip: None,
+            last_seen: 0,
+            created_at: 0,
+            is_active: true,
+            role,
+        })
+        .await
+        .expect("create device");
+        let tokens = crate::auth::service::AuthService::new(self.state.auth_config.clone())
+            .create_tokens(&id)
+            .expect("sign tokens");
+        repo.replace_session_pair(&id, &tokens)
+            .await
+            .expect("store sessions");
+        (id, tokens.access_token)
     }
 }

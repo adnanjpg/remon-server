@@ -9,6 +9,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::auth::policy::Role;
+
 /// What the process was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
@@ -19,9 +21,10 @@ pub enum Command {
     ConfigCheck,
     /// Report on the whole installation: paths, config, port, host tooling.
     Doctor,
-    /// Open a pairing window and print its code. The only way to pair the
-    /// first device, so the code never leaves the host.
-    Pair,
+    /// Open a pairing window for a device of `role` and print its code.
+    /// The only way to pair the first device, so the code never leaves the
+    /// host, and the way back in when no admin device is left.
+    Pair { role: Role },
     /// Copy the database now, into the `[backup]` directory.
     Backup,
 }
@@ -51,7 +54,8 @@ COMMANDS:
     (none)                   Run the server
     config check             Validate configuration and exit
     doctor                   Report paths, config, port and host tooling
-    pair                     Print a code to pair a device with (needs the server's database)
+    pair [--role ROLE]       Print a code to pair a device with (needs the server's database)
+                             ROLE is viewer, operator or admin (the default)
     backup                   Copy the database now, into the [backup] directory
 
 OPTIONS:
@@ -84,12 +88,17 @@ fn parse_from<I: Iterator<Item = String>>(args: I) -> Parsed {
     let mut config_dir = None;
     let mut data_dir = None;
     let mut command = Command::Run;
+    let mut pair_role = None;
     let mut args = args.peekable();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "doctor" => command = Command::Doctor,
-            "pair" => command = Command::Pair,
+            "pair" => command = Command::Pair { role: Role::Admin },
+            "--role" => match parse_role(args.next()) {
+                Ok(role) => pair_role = Some(role),
+                Err(code) => return Parsed::Exit(code),
+            },
             "backup" => command = Command::Backup,
             "config" => match args.next().as_deref() {
                 Some("check") => command = Command::ConfigCheck,
@@ -133,6 +142,13 @@ fn parse_from<I: Iterator<Item = String>>(args: I) -> Parsed {
                             data_dir = Some(PathBuf::from(value));
                             continue;
                         }
+                        "--role" => match parse_role(Some(value.to_string())) {
+                            Ok(role) => {
+                                pair_role = Some(role);
+                                continue;
+                            }
+                            Err(code) => return Parsed::Exit(code),
+                        },
                         _ => {}
                     }
                 }
@@ -143,11 +159,32 @@ fn parse_from<I: Iterator<Item = String>>(args: I) -> Parsed {
         }
     }
 
+    if let Some(chosen) = pair_role {
+        match &mut command {
+            Command::Pair { role } => *role = chosen,
+            _ => {
+                eprintln!("remon-server: --role only applies to 'pair'");
+                return Parsed::Exit(ExitCode::FAILURE);
+            }
+        }
+    }
+
     Parsed::Run(Cli {
         command,
         config_dir,
         data_dir,
     })
+}
+
+/// The role named after `--role`, complaining if it is missing or unknown.
+fn parse_role(value: Option<String>) -> Result<Role, ExitCode> {
+    match value.as_deref().and_then(Role::parse) {
+        Some(role) => Ok(role),
+        None => {
+            eprintln!("remon-server: --role takes viewer, operator or admin");
+            Err(ExitCode::FAILURE)
+        }
+    }
 }
 
 /// Consume the value following a flag, complaining if it is missing.
@@ -225,7 +262,10 @@ mod tests {
     #[test]
     fn subcommands_are_recognized() {
         assert_eq!(expect_run(&["doctor"]).command, Command::Doctor);
-        assert_eq!(expect_run(&["pair"]).command, Command::Pair);
+        assert_eq!(
+            expect_run(&["pair"]).command,
+            Command::Pair { role: Role::Admin }
+        );
         assert_eq!(expect_run(&["backup"]).command, Command::Backup);
         assert_eq!(
             expect_run(&["config", "check"]).command,
@@ -238,6 +278,33 @@ mod tests {
         let cli = expect_run(&["--config-dir", "/etc/remon", "doctor"]);
         assert_eq!(cli.command, Command::Doctor);
         assert_eq!(cli.config_dir, Some(PathBuf::from("/etc/remon")));
+    }
+
+    #[test]
+    fn pair_takes_a_role_in_either_form() {
+        assert_eq!(
+            expect_run(&["pair", "--role", "viewer"]).command,
+            Command::Pair { role: Role::Viewer }
+        );
+        assert_eq!(
+            expect_run(&["--role=operator", "pair"]).command,
+            Command::Pair {
+                role: Role::Operator
+            }
+        );
+    }
+
+    #[test]
+    fn a_bad_or_misplaced_role_is_an_error() {
+        assert!(matches!(
+            parse_args(&["pair", "--role", "root"]),
+            Parsed::Exit(_)
+        ));
+        assert!(matches!(parse_args(&["pair", "--role"]), Parsed::Exit(_)));
+        assert!(matches!(
+            parse_args(&["doctor", "--role", "viewer"]),
+            Parsed::Exit(_)
+        ));
     }
 
     #[test]

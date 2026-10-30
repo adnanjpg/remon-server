@@ -6,8 +6,9 @@
 use super::TestApp;
 use serde_json::{Value, json};
 
-use crate::assistant::tools::{dispatch, dispatch_collecting};
+use crate::assistant::tools::{PROPOSAL_ROUTES, definitions, dispatch, dispatch_collecting};
 use crate::assistant::{ProposedAction, ProposedScreen};
+use crate::auth::policy::Role;
 
 /// Parse a tool's JSON string result. Tools never return non-JSON.
 fn call(result: String) -> Value {
@@ -494,4 +495,51 @@ async fn propose_screen_queues_valid_specs_once_and_caps_them() {
     )
     .await;
     assert!(bad["error"].as_str().unwrap().contains("pie"), "{bad}");
+}
+
+fn tool_names(app: &TestApp, role: Role) -> Vec<String> {
+    definitions(&app.state, role)
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn propose_tools_follow_the_callers_role() {
+    let app = TestApp::spawn().await;
+    let operator = tool_names(&app, Role::Operator);
+    let admin = tool_names(&app, Role::Admin);
+
+    // Creating a rule is an admin call; an operator could not confirm it.
+    assert!(!operator.contains(&"propose_alert_rule".to_string()));
+    assert!(admin.contains(&"propose_alert_rule".to_string()));
+    for tool in [
+        "propose_silence_alert",
+        "propose_service_action",
+        "propose_kill_process",
+    ] {
+        assert!(operator.contains(&tool.to_string()), "{tool}");
+    }
+    // Read tools do not depend on the role.
+    assert!(operator.contains(&"read_logs".to_string()));
+}
+
+#[tokio::test]
+async fn every_propose_tool_names_a_route_with_a_rule() {
+    let app = TestApp::spawn().await;
+    for name in tool_names(&app, Role::Admin) {
+        if !name.starts_with("propose_") || name == "propose_screen" {
+            continue;
+        }
+        let (_, method, pattern) = PROPOSAL_ROUTES
+            .iter()
+            .find(|(tool, _, _)| *tool == name)
+            .unwrap_or_else(|| panic!("{name} drafts a call but has no entry in PROPOSAL_ROUTES"));
+        assert!(
+            crate::auth::policy::required(method, pattern).is_some(),
+            "{name}: {method} {pattern} has no rule"
+        );
+    }
 }

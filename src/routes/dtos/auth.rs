@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::auth::policy::Role;
+
 // ===== Login (device credentials) =====
 
 #[derive(Debug, Deserialize)]
@@ -28,10 +30,18 @@ pub struct PairingInitiateResponse {
     pub expires_at: i64,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PairingOpenRequest {
+    /// What the device that completes the window may do. Required: the
+    /// opener decides, and there is no default to fall into.
+    pub role: Role,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PairingOpenResponse {
     pub pairing_code: String,
     pub expires_at: i64,
+    pub role: Role,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,4 +59,6 @@ pub struct PairCompleteRequest {
 pub struct PairCompleteResponse {
     pub device_id: String,
     pub device_token: String,
+    /// The role the window was opened for.
+    pub role: Role,
 }

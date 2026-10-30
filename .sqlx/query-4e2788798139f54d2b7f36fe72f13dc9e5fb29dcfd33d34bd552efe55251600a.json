@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", name as \"name!\", token_hash as \"token_hash!\",\n                      last_ip, last_seen, created_at,\n                      is_active as \"is_active: bool\"\n               FROM devices ORDER BY created_at DESC",
+  "query": "SELECT id as \"id!\", name as \"name!\", token_hash as \"token_hash!\",\n                      last_ip, last_seen, created_at,\n                      is_active as \"is_active: bool\", role as \"role: Role\"\n               FROM devices ORDER BY created_at DESC",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,17 @@
             "name": "is_active"
           }
         }
+      },
+      {
+        "name": "role: Role",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "role"
+          }
+        }
       }
     ],
     "parameters": {
@@ -91,8 +102,9 @@
       true,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "6054c37e24258f70b1bc155c377678c0c4cbb1ca20357702a9e2c8fb53afed27"
+  "hash": "4e2788798139f54d2b7f36fe72f13dc9e5fb29dcfd33d34bd552efe55251600a"
 }

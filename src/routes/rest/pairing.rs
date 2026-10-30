@@ -16,7 +16,8 @@ use crate::auth::service::AuthService;
 use crate::error::{AppError, AppResult};
 use crate::models::auth::StoredDevice;
 use crate::routes::dtos::auth::{
-    PairCompleteRequest, PairCompleteResponse, PairingInitiateResponse, PairingOpenResponse,
+    PairCompleteRequest, PairCompleteResponse, PairingInitiateResponse, PairingOpenRequest,
+    PairingOpenResponse,
 };
 use crate::routes::extractors::Claims;
 use crate::routes::rest::auth::extract_client_ip;
@@ -26,7 +27,7 @@ use crate::storage::repositories::DeviceRepository;
 /// POST /auth/pair/initiate — opens nothing.
 ///
 /// Anyone could call it, so it no longer opens a window: `remon-server pair`
-/// on the host or `POST /auth/pair/open` from a paired device does. Kept so
+/// on the host or `POST /auth/pair/open` from an admin device does. Kept so
 /// older clients still move on to their code entry step.
 pub async fn initiate_pairing(
     State(state): State<Arc<AppState>>,
@@ -34,34 +35,41 @@ pub async fn initiate_pairing(
     let expires_at =
         chrono::Utc::now().timestamp() + state.auth_config.pairing_code_ttl_secs as i64;
     Ok(Json(PairingInitiateResponse {
-        message: "Run `remon-server pair` on the server, or open pairing from a paired device"
+        message: "Run `remon-server pair` on the server, or open pairing from an admin device"
             .to_string(),
         expires_at,
     }))
 }
 
-/// POST /auth/pair/open — a paired device opens a window for another one.
+/// POST /auth/pair/open — an admin device opens a window for another one
+/// and names the role the new device gets.
 ///
 /// The code goes back to the caller, who is already trusted; any open window
 /// is replaced.
 pub async fn open_pairing(
     claims: Claims,
     State(state): State<Arc<AppState>>,
+    Json(req): Json<PairingOpenRequest>,
 ) -> AppResult<Json<PairingOpenResponse>> {
-    let window = pairing::open(&state.db, state.auth_config.pairing_code_ttl_secs).await?;
-    info!("pairing window opened by device {}", claims.device_id);
+    let window =
+        pairing::open(&state.db, state.auth_config.pairing_code_ttl_secs, req.role).await?;
+    info!(
+        "pairing window for a {} opened by device {}",
+        window.role, claims.device_id
+    );
     crate::services::events::record_operator(
         &state,
         &claims.device_id,
         "pairing_opened",
-        "Pairing window opened".to_string(),
+        format!("Pairing window opened (role: {})", window.role),
         None,
         None,
-        None,
+        Some(serde_json::json!({ "role": window.role })),
     );
     Ok(Json(PairingOpenResponse {
         pairing_code: window.code,
         expires_at: window.expires_at,
+        role: window.role,
     }))
 }
 
@@ -79,7 +87,7 @@ pub async fn complete_pairing(
     let now = chrono::Utc::now().timestamp();
     let client_ip = extract_client_ip(&headers, &addr, state.proxy_hops);
 
-    {
+    let role = {
         let mut attempts = state.pairing_attempts.lock().await;
         let Some(window) = pairing::current(&state.db).await? else {
             return Err(AppError::PairingExpired);
@@ -114,7 +122,8 @@ pub async fn complete_pairing(
 
         pairing::close(&state.db).await?;
         *attempts = Default::default();
-    }
+        window.role
+    };
 
     let device_id = uuid::Uuid::new_v4().to_string();
     let device_token = AuthService::generate_device_token();
@@ -129,6 +138,7 @@ pub async fn complete_pairing(
         last_seen: now,
         created_at: now,
         is_active: true,
+        role,
     };
 
     let device_repo = DeviceRepository::new(state.db.clone());
@@ -151,7 +161,10 @@ pub async fn complete_pairing(
         );
     }
 
-    info!("new device paired: {} ({})", device_id, req.device_name);
+    info!(
+        "new device paired: {} ({}) as {}",
+        device_id, req.device_name, role
+    );
 
     // Security-relevant enough for the ledger: a new credential now exists.
     // Actor fields are filled directly — the device was created two lines up.
@@ -161,11 +174,12 @@ pub async fn complete_pairing(
             source: "operator",
             kind: "device_paired",
             severity: "info",
-            message: format!("New device '{}' paired", req.device_name),
+            message: format!("New device '{}' paired as {}", req.device_name, role),
             actor_device_id: Some(device_id.clone()),
             actor_name: Some(req.device_name.clone()),
             ref_type: Some("device"),
             ref_id: Some(device_id.clone()),
+            details: Some(serde_json::json!({ "role": role }).to_string()),
             ..Default::default()
         },
     );
@@ -173,5 +187,6 @@ pub async fn complete_pairing(
     Ok(Json(PairCompleteResponse {
         device_id,
         device_token,
+        role,
     }))
 }

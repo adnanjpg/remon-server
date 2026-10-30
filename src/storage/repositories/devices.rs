@@ -1,5 +1,6 @@
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::auth::policy::Role;
 use crate::auth::service::CreatedTokens;
 use crate::error::{AppError, AppResult};
 use crate::models::auth::StoredDevice;
@@ -38,8 +39,8 @@ impl DeviceRepository {
 
     pub async fn create(&self, device: &StoredDevice) -> AppResult<()> {
         sqlx::query!(
-            "INSERT INTO devices (id, name, token_hash, last_ip, last_seen, created_at, is_active)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO devices (id, name, token_hash, last_ip, last_seen, created_at, is_active, role)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             device.id,
             device.name,
             device.token_hash,
@@ -47,6 +48,7 @@ impl DeviceRepository {
             device.last_seen,
             device.created_at,
             device.is_active,
+            device.role,
         )
         .execute(&self.pool)
         .await?;
@@ -58,7 +60,7 @@ impl DeviceRepository {
             StoredDevice,
             r#"SELECT id as "id!", name as "name!", token_hash as "token_hash!",
                       last_ip, last_seen, created_at,
-                      is_active as "is_active: bool"
+                      is_active as "is_active: bool", role as "role: Role"
                FROM devices WHERE id = ?"#,
             id
         )
@@ -72,7 +74,7 @@ impl DeviceRepository {
             StoredDevice,
             r#"SELECT id as "id!", name as "name!", token_hash as "token_hash!",
                       last_ip, last_seen, created_at,
-                      is_active as "is_active: bool"
+                      is_active as "is_active: bool", role as "role: Role"
                FROM devices ORDER BY created_at DESC"#
         )
         .fetch_all(&self.pool)
@@ -113,14 +115,59 @@ impl DeviceRepository {
         Ok(())
     }
 
+    /// Unpair a device. Refused for the last active admin, which would leave
+    /// the server reachable only by pairing again from the host. The guard
+    /// is part of the statement, so two concurrent removals cannot both pass
+    /// a separate count.
     pub async fn delete(&self, id: &str) -> AppResult<()> {
-        let result = sqlx::query!("DELETE FROM devices WHERE id = ?", id)
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(
+            "DELETE FROM devices WHERE id = ?1
+                AND NOT (role = 'admin' AND is_active = 1
+                         AND (SELECT COUNT(*) FROM devices
+                               WHERE role = 'admin' AND is_active = 1) = 1)",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
-            return Err(AppError::NotFound("Device".into()));
+            return Err(self.refusal(id).await?);
         }
         Ok(())
+    }
+
+    /// Change what a device may do. Refused when it would leave no active
+    /// admin, guarded in the statement as [`Self::delete`] is. The caller
+    /// clears the session cache, which holds roles.
+    pub async fn set_role(&self, id: &str, role: Role) -> AppResult<()> {
+        let result = sqlx::query(
+            "UPDATE devices SET role = ?2 WHERE id = ?1
+                AND (?2 = 'admin'
+                     OR NOT (role = 'admin' AND is_active = 1
+                             AND (SELECT COUNT(*) FROM devices
+                                   WHERE role = 'admin' AND is_active = 1) = 1))",
+        )
+        .bind(id)
+        .bind(role)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(self.refusal(id).await?);
+        }
+        Ok(())
+    }
+
+    /// Why a guarded write to device `id` touched no row.
+    async fn refusal(&self, id: &str) -> AppResult<AppError> {
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM devices WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(match exists {
+            None => AppError::NotFound("Device".into()),
+            Some(_) => AppError::Conflict(
+                "This is the only admin device. Make another device admin first.".into(),
+            ),
+        })
     }
 
     // Session management
@@ -203,16 +250,18 @@ impl DeviceRepository {
         Ok(())
     }
 
-    /// Returns true if a non-expired session row exists for the given jti.
-    /// Used by the auth middleware to enforce revocation.
-    pub async fn session_exists(&self, jti: &str) -> AppResult<bool> {
-        let row: Option<i64> = sqlx::query_scalar!(
-            "SELECT 1 FROM sessions WHERE id = ? AND expires_at > unixepoch()",
-            jti
+    /// The role of the device holding a non-expired session `jti`, or `None`
+    /// when there is no such session. Used by the auth middleware to enforce
+    /// revocation and to authorize the request.
+    pub async fn session_role(&self, jti: &str) -> AppResult<Option<Role>> {
+        let role = sqlx::query_scalar(
+            "SELECT d.role FROM sessions s JOIN devices d ON d.id = s.device_id
+              WHERE s.id = ? AND s.expires_at > unixepoch()",
         )
+        .bind(jti)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.is_some())
+        Ok(role)
     }
 
     pub async fn delete_session(&self, session_id: &str) -> AppResult<()> {

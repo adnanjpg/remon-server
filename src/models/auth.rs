@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::auth::policy::Role;
+
 /// Public device summary (no sensitive fields).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
@@ -9,6 +11,7 @@ pub struct Device {
     pub last_seen: i64,
     pub created_at: i64,
     pub is_active: bool,
+    pub role: Role,
 }
 
 /// Internal device record (includes credential hashes).
@@ -21,6 +24,7 @@ pub struct StoredDevice {
     pub last_seen: i64,
     pub created_at: i64,
     pub is_active: bool,
+    pub role: Role,
 }
 
 impl From<StoredDevice> for Device {
@@ -32,6 +36,7 @@ impl From<StoredDevice> for Device {
             last_seen: d.last_seen,
             created_at: d.created_at,
             is_active: d.is_active,
+            role: d.role,
         }
     }
 }

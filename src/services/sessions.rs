@@ -7,7 +7,7 @@ use crate::state::AppState;
 use crate::storage::repositories::DeviceRepository;
 
 /// Interval between expired-session sweeps. Expired rows are already
-/// rejected by the `session_exists` WHERE clause (expires_at > unixepoch()),
+/// rejected by the `session_role` WHERE clause (expires_at > unixepoch()),
 /// so this is purely a hygiene / table-size concern — hourly is plenty.
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 
